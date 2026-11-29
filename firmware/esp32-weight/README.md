@@ -64,8 +64,14 @@ Run `pio run -e esp32-s3-n16r8-hx711-bench -t upload --upload-port COM6`
 bench calibration and complete testing. An ordinary `pio run` or upload with
 no environment selection continues to use the original switch firmware.
 
-All enabled sensors must be connected and ready (the default bench mask enables
-all 12). For one-sensor bench bring-up, explicitly configure a one-channel
+All enabled sensors must be connected and ready. **Temporary installation:
+M-04 has no HX711, so the bench build enables the other 11 channels
+(`SAULI_HX711_ENABLED_MASK=0x07FF`).** The normal HX711 production build
+continues to require all 12 sensors (`0x0FFF`). Do not try an authorized
+production workflow with M-04 missing: the Pi intentionally rejects unlock
+when any of the 12 sensors is not ready.
+
+For one-sensor bench bring-up, explicitly configure a one-channel
 mask on an isolated breadboard, not on the complete shared-clock PCB. Open USB CDC
 Serial Monitor at 115200 baud. After stable boot tare, send a line (newline
 termination) containing one of the following:

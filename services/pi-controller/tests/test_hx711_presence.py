@@ -191,3 +191,31 @@ def test_wrong_item_lift_and_return_is_detectable_after_boot_tare():
     for seq in (4, 5):
         session.observe(update(initial, "P-02", 0.3, seq), "rebooted")
     assert session.slots["P-02"].present is True
+
+
+def test_debug_movement_appears_only_after_stable_workflow_change():
+    initial = reading()
+    session = HX711PresenceSession({c: False for c in CODES}, initial, boot_id="test")
+    assert get(session.overlay(copy.deepcopy(initial)), "P-02")["movement"] is None
+    first = update(initial, "P-02", 12, 2)
+    session.observe(first, "test")
+    assert get(session.overlay(first), "P-02")["movement"] is None
+    second = update(initial, "P-02", 13, 3)
+    session.observe(second, "test")
+    assert get(session.overlay(second), "P-02")["movement"] == "placed"
+    assert get(session.overlay(second), "P-01")["movement"] is None
+    restored = update(initial, "P-02", 0.1, 4)
+    session.observe(restored, "test")
+    session.observe(update(initial, "P-02", 0.2, 5), "test")
+    assert get(session.overlay(restored), "P-02")["movement"] is None
+
+def test_debug_reports_confirmed_lift_and_reboot_invalidates_it():
+    initial = reading()
+    expected = {c: c == "P-01" for c in CODES}
+    session = HX711PresenceSession(expected, initial, boot_id="old")
+    for seq in (2, 3):
+        sample = update(initial, "P-01", -70, seq)
+        session.observe(sample, "old")
+    assert get(session.overlay(sample), "P-01")["movement"] == "lifted"
+    session.observe(update(initial, "P-01", -69, 4), "new")
+    assert get(session.overlay(sample), "P-01")["movement"] is None

@@ -120,6 +120,7 @@ class HX711PresenceSession:
             if self.invalid:
                 row.update(ready=False, present=None, fault="hx711_restarted")
                 row["weight_change_g"] = None
+                row["movement"] = None
                 continue
             grams = row.get("grams")
             healthy = (row.get("ready") is True and row.get("calibrated") is True
@@ -129,4 +130,8 @@ class HX711PresenceSession:
             row["weight_change_g"] = (round(float(grams) - state.baseline, 3)
                                       if healthy else None)
             row["present"] = state.present if healthy else None
+            # Debug UI only: expose *confirmed* workflow changes after debounce.
+            # Do not infer a movement from an isolated raw weight spike.
+            row["movement"] = ("placed" if state.present else "lifted") if (
+                healthy and state.present != state.expected) else None
         return telemetry
