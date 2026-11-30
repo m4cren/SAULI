@@ -78,12 +78,10 @@ def test_reboot_during_workflow_fails_closed():
     assert session.invalid
 
 
-@pytest.mark.parametrize("change", ["uncalibrated", "unready", "no_tare", "missing_slot"])
+@pytest.mark.parametrize("change", ["unready", "no_tare", "missing_slot"])
 def test_refuse_unsafe_baseline(change):
     t = reading()
-    if change == "uncalibrated":
-        t["slots"][0]["calibrated"] = False
-    elif change == "unready":
+    if change == "unready":
         t["slots"][0]["ready"] = False
     elif change == "no_tare":
         t["slots"][0]["tare_ready"] = False
@@ -286,3 +284,42 @@ def test_hardware_threshold_configuration_defaults_and_bounds(tmp_path):
         config(hx711_slot_thresholds_g={"M-03": 4.0})
     with pytest.raises(ValueError):
         config(hx711_slot_thresholds_g={"P-01": 8.0})
+
+
+def test_boot_tared_uncalibrated_bench_weight_changes_are_accepted():
+    t = reading()
+    for row in t["slots"]:
+        row["calibrated"] = False
+        row["grams"] = None
+        row["bench_estimated_grams"] = 0.0
+    session = HX711PresenceSession({c: False for c in CODES}, t, boot_id="bench")
+    for seq in (2, 3):
+        moved = copy.deepcopy(t)
+        moved["seq"] = seq
+        get(moved, "P-01")["bench_estimated_grams"] = 6.0
+        session.observe(moved, "bench")
+    assert session.slots["P-01"].present is True
+    for seq in (4, 5):
+        moved = copy.deepcopy(t)
+        moved["seq"] = seq
+        get(moved, "P-01")["bench_estimated_grams"] = 0.0
+        session.observe(moved, "bench")
+    assert session.slots["P-01"].present is False
+
+
+def test_partial_bench_never_invents_readings_for_disabled_slots():
+    t = reading()
+    for row in t["slots"]:
+        row["calibrated"] = False
+        row["grams"] = None
+        row["bench_estimated_grams"] = 0.0
+    for disabled in ("M-02", "M-04"):
+        r = get(t, disabled)
+        r.update(ready=False, fault="disabled", bench_estimated_grams=None)
+    assert HX711PresenceSession.is_partial_bench(t)
+    session = HX711PresenceSession({c: False for c in CODES}, t,
+                                   boot_id="bench", partial_bench=True)
+    assert set(session.slots) == set(CODES) - {"M-02", "M-04"}
+    observed = session.overlay(copy.deepcopy(t))
+    assert get(observed, "M-02")["present"] is None
+    assert get(observed, "M-04")["present"] is None

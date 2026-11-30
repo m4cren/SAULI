@@ -356,10 +356,19 @@ class SupabaseKioskRepository:
                 # both closed reeds, inactive outputs, and all 12 sensors.
                 if recovery_snapshot is None:
                     recovery_snapshot = await self.hardware.state(device["id"])
-                recovery = await self.rpc(
-                    "sauli_recover_direct_unopened_workflow", {
-                        **authorization_params, "p_snapshot": recovery_snapshot,
-                    })
+                # Historical HX711/calibration-only failures sometimes left
+                # an unopened transaction in requires_review. The dedicated
+                # RPC can clear *only* a proven pre-activation rejection;
+                # unlike the normal timeout recovery it needs no sensor data.
+                rejected = recovery_snapshot.get("pre_activation_hx711_rejections") or []
+                recovery_rpc = (
+                    "sauli_recover_direct_preactivation_hx711"
+                    if any(isinstance(row, dict) and row.get("code") ==
+                           "hx711_sensor_not_ready" for row in rejected)
+                    else "sauli_recover_direct_unopened_workflow")
+                recovery = await self.rpc(recovery_rpc, {
+                    **authorization_params, "p_snapshot": recovery_snapshot,
+                })
                 if not isinstance(recovery, dict) or recovery.get("error"):
                     recovery_code = (recovery.get("error")
                                      if isinstance(recovery, dict)
@@ -389,10 +398,15 @@ class SupabaseKioskRepository:
             snapshot = response.get("snapshot") or {}
             reported = snapshot.get("last_unlock") or {}
             if not reported.get("activated_at"):
+                # Legacy HX711 rejection occurred in the pre-activation
+                # validator. Record it as an ordinary no-actuation readiness
+                # failure; do not force an unnecessary operator review.
+                pre_activation_code = ("hardware_not_ready"
+                    if code == "hx711_sensor_not_ready" else code)
                 await self.rpc("sauli_record_direct_unlock_result", {
                     "p_device_id": device["id"],
                     "p_command_id": response.get("id"),
-                    "p_status": "failed", "p_code": code,
+                    "p_status": "failed", "p_code": pre_activation_code,
                 })
             raise ServiceError(
                 code.upper(),

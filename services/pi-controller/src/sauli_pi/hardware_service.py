@@ -516,34 +516,32 @@ class HardwareService:
         if set(expected) != PRESENCE_SLOTS or any(type(value) is not bool
                                                    for value in expected.values()):
             raise ValueError("hardware_not_ready")
-        esp = self.esp.snapshot()
-        telemetry = esp.get("telemetry") or {}
-        readings = telemetry.get("slots")
-        try:
-            observed_at = datetime.fromisoformat(
-                str(esp["telemetry_at"]).replace("Z", "+00:00"))
-        except (KeyError, TypeError, ValueError):
-            raise ValueError("hardware_not_ready") from None
-        if (esp.get("connection") != "online" or not esp.get("boot_id")
-                or abs((datetime.now(UTC) - observed_at).total_seconds()) > 5
-                or not isinstance(readings, list) or len(readings) != 12):
-            raise ValueError("hardware_not_ready")
-        observed = {entry.get("code"): entry for entry in readings if isinstance(entry, dict)}
-        if set(observed) != PRESENCE_SLOTS:
-            raise ValueError("hardware_not_ready")
-        for code, entry in observed.items():
-            if (entry.get("ready") is not True or entry.get("fault") not in {None, ""}):
+        # Door authorization is independent of the weight-sensor subsystem.
+        # A signed, non-expired grant and the correct closed door are required,
+        # but a boot-tared, uncalibrated or unplugged HX711 must not prevent an
+        # authorized person from opening the assigned door. Sensor changes are
+        # validated later, before a deposit/retrieval can be finalized.
+        # Keep the existing switch-based consistency check unchanged. Only
+        # HX711 mode decouples weight readiness from physical door unlocking.
+        if (self.esp.last_telemetry or {}).get("sensor_mode") != "hx711":
+            esp = self.esp.snapshot()
+            telemetry = esp.get("telemetry") or {}
+            readings = telemetry.get("slots")
+            try:
+                observed_at = datetime.fromisoformat(
+                    str(esp["telemetry_at"]).replace("Z", "+00:00"))
+            except (KeyError, TypeError, ValueError):
+                raise ValueError("hardware_not_ready") from None
+            if (esp.get("connection") != "online" or not esp.get("boot_id")
+                    or abs((datetime.now(UTC) - observed_at).total_seconds()) > 5
+                    or not isinstance(readings, list) or len(readings) != 12):
                 raise ValueError("hardware_not_ready")
-            if telemetry.get("sensor_mode") == "hx711":
-                # A zero reading after boot tare is NOT an empty compartment.
-                # Use the signed unlock grant as logical occupancy authority,
-                # and measure changes against a new stable pre-door baseline.
-                if (entry.get("calibrated") is not True
-                        or entry.get("tare_ready") is not True
-                        or not HX711PresenceSession._valid_number(entry.get("grams"))):
-                    raise ValueError("hx711_sensor_not_ready")
-            else:
-                if type(entry.get("present")) is not bool:
+            observed = {entry.get("code"): entry for entry in readings if isinstance(entry, dict)}
+            if set(observed) != PRESENCE_SLOTS:
+                raise ValueError("hardware_not_ready")
+            for code, entry in observed.items():
+                if (entry.get("ready") is not True or entry.get("fault") not in {None, ""}
+                        or type(entry.get("present")) is not bool):
                     raise ValueError("hardware_not_ready")
                 if (not self.settings.get("sensor_simulation_enabled", False)
                         and entry["present"] is not expected[code]):
@@ -577,14 +575,22 @@ class HardwareService:
         self._hx_session = None
         current = self.esp.last_telemetry or {}
         if current.get("sensor_mode") == "hx711":
-            self._hx_session = HX711PresenceSession(
-                expected, current,
-                threshold_g=float(self.settings.get("hx711_pocket_change_threshold_g", 4.0)),
-                medium_threshold_g=float(self.settings.get("hx711_medium_change_threshold_g", 8.0)),
-                restore_g=float(self.settings.get("hx711_restore_threshold_g", 2.0)),
-                stable_samples=int(self.settings.get("hx711_stable_telemetry_samples", 2)),
-                slot_thresholds_g=self.settings.get("hx711_slot_thresholds_g", {}),
-                boot_id=self.esp.boot_id or "")
+            try:
+                self._hx_session = HX711PresenceSession(
+                    expected, current,
+                    threshold_g=float(self.settings.get("hx711_pocket_change_threshold_g", 4.0)),
+                    medium_threshold_g=float(self.settings.get("hx711_medium_change_threshold_g", 8.0)),
+                    restore_g=float(self.settings.get("hx711_restore_threshold_g", 2.0)),
+                    stable_samples=int(self.settings.get("hx711_stable_telemetry_samples", 2)),
+                    slot_thresholds_g=self.settings.get("hx711_slot_thresholds_g", {}),
+                    boot_id=self.esp.boot_id or "",
+                    partial_bench=HX711PresenceSession.is_partial_bench(current))
+            except ValueError as exc:
+                # The authorized door can open, but an unavailable sensor
+                # cannot be treated as proof of item placement/removal.
+                self._hx_session = None
+                log_event("hx711_monitor_unavailable", reason=str(exc),
+                          assigned_slot=assigned)
         self._local_present = expected.copy()
         self._simulated_presence = (expected.copy()
             if self.settings.get("sensor_simulation_enabled", False) else {})
@@ -775,6 +781,10 @@ class HardwareService:
 
     async def _observe_local_telemetry(self, telemetry: dict) -> None:
         if self._local_operation is None:
+            return
+        if telemetry.get("sensor_mode") == "hx711" and self._hx_session is None:
+            # Missing sensors may not block the door, but they cannot prove a
+            # completed placement or retrieval either.
             return
         if self._hx_session is not None:
             self._hx_session.observe(telemetry, self.esp.boot_id)
@@ -981,6 +991,15 @@ class HardwareService:
                 "events": self.events[:64],
                 "pending_presence_count": 0 if self.direct_mode else len(self._pending_presence),
                 "last_unlock": self._last_unlock,
+                # Authentic Pi replay evidence: only this legacy error is
+                # known to occur before any solenoid activation. Used for
+                # narrow recovery of old HX711-caused review records.
+                "pre_activation_hx711_rejections": [
+                    {"id": command_id, "code": result["code"]}
+                    for command_id, result in list(self._command_results.items())[-256:]
+                    if result.get("status") == "failed"
+                    and result.get("code") == "hx711_sensor_not_ready"
+                ],
                 "local_warning": self._local_warning_snapshot(),
                 "door_workflow": self.door_workflow.snapshot(),
                 "sensor_simulation_active": bool(self._simulated_presence),

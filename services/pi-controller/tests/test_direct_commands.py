@@ -925,3 +925,38 @@ def test_operator_wrong_lift_empty_slot_warns_and_blocks_until_restored(tmp_path
     assert service._local_operation["phase"] == "item_verified"
     assert any(msg.get("action") == "set_all_lights"
                and msg["modes"]["P-02"] == "OFF" for msg in sent)
+
+
+def test_hx711_unready_and_uncalibrated_does_not_block_authorized_door(tmp_path):
+    device_id = str(uuid4())
+    service, _settings = make_service(tmp_path, device_id)
+    readings = service.esp.last_telemetry["slots"]
+    service.esp.last_telemetry.update(sensor_mode="hx711")
+    for row in readings:
+        row.update(ready=False, calibrated=False, tare_ready=False,
+                   grams=None, present=None, fault="not_ready")
+    payload = command(device_id, "medium")
+    result = asyncio.run(service.execute_direct_command(payload))
+    assert result["status"] == "acked"
+    assert service.gpio.outputs["medium_solenoid"] is True
+    assert service.gpio.outputs["pocket_solenoid"] is False
+    assert service._hx_session is None
+    # Sensor evidence is separate: a door opening cannot create a false
+    # locally verified placement.
+    set_door(service, "medium", "open")
+    set_door(service, "medium", "closed")
+    evidence, reason = service._local_completion_evidence(
+        {**service.esp.last_telemetry, "seq": 2})
+    assert evidence is None
+    assert reason == "SENSOR_DATA_INCOMPLETE"
+
+
+def test_hx711_unready_door_still_requires_valid_signed_grant_and_closed_reed(tmp_path):
+    service, _settings = make_service(tmp_path, str(uuid4()))
+    service.esp.last_telemetry.update(sensor_mode="hx711")
+    payload = command(service.settings["device_id"], "pocket")
+    set_door(service, "pocket", "open")
+    result = asyncio.run(service.execute_direct_command(payload))
+    assert result["status"] == "failed"
+    assert result["code"] == "door_not_closed"
+    assert service.gpio.outputs["pocket_solenoid"] is False

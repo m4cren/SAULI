@@ -1,9 +1,9 @@
 """Workflow-scoped HX711 changes. Never infer occupancy from boot-tared zero.
 
-This is intentionally independent of the switch path. ESP raw counts are used
-only as a sensor-health check; calibrated signed grams are used for detection.
-All state comes from a signed direct-unlock grant, and all twelve slots must be
-ready before the door can be unlocked.
+This is independent of door authorization and the switch code path.
+The door can open without HX711 readiness. Only stable weight changes can
+prove item movement, never a zero reading after boot tare. Bench estimates
+are approximate, not sensor-specific calibrated grams.
 """
 from __future__ import annotations
 
@@ -28,7 +28,8 @@ class HX711PresenceSession:
                  threshold_g: float = 4.0, medium_threshold_g: float = 8.0,
                  restore_g: float = 2.0,
                  stable_samples: int = 2, boot_id: str,
-                 slot_thresholds_g: dict[str, float] | None = None):
+                 slot_thresholds_g: dict[str, float] | None = None,
+                 partial_bench: bool = False):
         self.boot_id = boot_id
         self.threshold_g = threshold_g
         self.medium_threshold_g = medium_threshold_g
@@ -37,6 +38,7 @@ class HX711PresenceSession:
         self.stable_samples = stable_samples
         self.last_seq: int | None = None
         self.invalid = False
+        self.partial_bench = partial_bench
         rows = telemetry.get("slots")
         if telemetry.get("sensor_mode") != "hx711" or not isinstance(rows, list):
             raise ValueError("hx711_mode_required")
@@ -46,13 +48,36 @@ class HX711PresenceSession:
         self.slots: dict[str, SlotChange] = {}
         for code, present in expected.items():
             row = measurements[code]
-            grams = row.get("grams")
-            if (row.get("ready") is not True or row.get("calibrated") is not True
-                    or row.get("tare_ready") is not True
-                    or row.get("fault") not in (None, "")
-                    or not self._valid_number(grams)):
+            reading = self._reading(row)
+            if not self._healthy(row):
+                if partial_bench and row.get("fault") == "disabled":
+                    # M-02 and M-04: no measurements, no fabricated evidence.
+                    continue
                 raise ValueError("hx711_sensor_not_ready")
-            self.slots[code] = SlotChange(float(grams), present, present)
+            self.slots[code] = SlotChange(float(reading), present, present)
+
+    @staticmethod
+    def is_partial_bench(telemetry: dict) -> bool:
+        rows = telemetry.get("slots")
+        if telemetry.get("sensor_mode") != "hx711" or not isinstance(rows, list):
+            return False
+        disabled = {row.get("code") for row in rows if isinstance(row, dict)
+                    and row.get("fault") == "disabled"}
+        return disabled == {"M-02", "M-04"}
+
+    @staticmethod
+    def _reading(row: dict) -> float | None:
+        # Prefer proper grams if supplied; otherwise the ESP's boot-tared
+        # bench estimate lets us detect positive/negative movement with no
+        # saved per-cell calibration. Its g units are approximate.
+        grams = row.get("grams")
+        return grams if HX711PresenceSession._valid_number(grams) else row.get("bench_estimated_grams")
+
+    @classmethod
+    def _healthy(cls, row: dict) -> bool:
+        return (row.get("ready") is True and row.get("tare_ready") is True
+                and row.get("fault") in (None, "")
+                and cls._valid_number(cls._reading(row)))
 
     @staticmethod
     def _valid_number(value: object) -> bool:
@@ -83,11 +108,8 @@ class HX711PresenceSession:
         measurements = {row.get("code"): row for row in rows if isinstance(row, dict)}
         for code, state in self.slots.items():
             row = measurements.get(code, {})
-            grams = row.get("grams")
-            if (row.get("ready") is not True or row.get("calibrated") is not True
-                    or row.get("tare_ready") is not True
-                    or row.get("fault") not in (None, "")
-                    or not self._valid_number(grams)):
+            grams = self._reading(row)
+            if not self._healthy(row):
                 state.candidate = None
                 state.samples = 0
                 continue
@@ -123,6 +145,9 @@ class HX711PresenceSession:
         for row in telemetry.get("slots", []):
             state = self.slots.get(row.get("code"))
             if state is None:
+                # Disabled bench channels have no observation. Do not reuse a
+                # stale presence value or pretend they were verified.
+                row["present"] = None
                 continue
             row["baseline_g"] = state.baseline
             if self.invalid:
@@ -130,11 +155,8 @@ class HX711PresenceSession:
                 row["weight_change_g"] = None
                 row["movement"] = None
                 continue
-            grams = row.get("grams")
-            healthy = (row.get("ready") is True and row.get("calibrated") is True
-                       and row.get("tare_ready") is True
-                       and row.get("fault") in (None, "")
-                       and self._valid_number(grams))
+            grams = self._reading(row)
+            healthy = self._healthy(row)
             row["weight_change_g"] = (round(float(grams) - state.baseline, 3)
                                       if healthy else None)
             row["present"] = state.present if healthy else None

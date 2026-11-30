@@ -791,3 +791,47 @@ def test_direct_finalization_is_idempotent_after_completion():
     assert completed_guard < retrieval_write
     assert "return jsonb_build_object('phase','completed','finalized',true);" in body
 
+
+
+def test_old_hx711_calibration_review_recovers_only_with_authenticated_rejection():
+    device_id, unit_id, item_id, old_id, new_id = (str(uuid4()) for _ in range(5))
+    calls = []
+    snapshot = {
+        "pre_activation_hx711_rejections": [
+            {"id": old_id, "code": "hx711_sensor_not_ready"}],
+        "door_workflow": {"phase": "idle"},
+    }
+
+    class Hardware:
+        async def state(self, requested):
+            assert requested == device_id
+            calls.append("state")
+            return snapshot
+
+        def issue_unlock_grant(self, _device, authorization, **_kwargs):
+            assert authorization["command_id"] == new_id
+            return "signed-new-grant"
+
+    repo = SupabaseKioskRepository(None, hardware=Hardware(), hardware_transport="direct")
+    authorizations = iter([
+        {"error": "WORKFLOW_REQUIRES_REVIEW"},
+        {"command_id": new_id, "status": "authorized", "action": "pulse_medium",
+         "assigned_slot": "M-01", "expected_slots": []},
+    ])
+
+    async def rpc(name, params):
+        calls.append(name)
+        if name == "sauli_authorize_workflow_unlock":
+            return next(authorizations)
+        assert name == "sauli_recover_direct_preactivation_hx711"
+        assert params["p_snapshot"] is snapshot
+        assert params["p_item_id"] == item_id
+        return {"status": "recovered"}
+
+    repo.rpc = rpc
+    result = asyncio.run(repo.enqueue_workflow_unlock(
+        {"id": device_id, "unit_id": unit_id}, item_id=item_id, authorize_only=True))
+    assert result["unlock_grant"] == "signed-new-grant"
+    assert calls == ["sauli_authorize_workflow_unlock", "state",
+                     "sauli_recover_direct_preactivation_hx711",
+                     "sauli_authorize_workflow_unlock"]
