@@ -17,6 +17,12 @@ constexpr uint16_t MAX_LINE = 4096;
 // Calibration is for change sensitivity and debug only; logical occupancy is
 // decided by the Pi during an authorized workflow, never by boot-tared zero.
 constexpr uint8_t BOOT_TARE_SAMPLES = 6;
+#if defined(SAULI_HX711_BENCH_CALIBRATION)
+// Debug-display fallback only: the 1 kg prototype used roughly 1002 counts/g.
+// This is NOT a sensor-specific calibration; actual grams can differ greatly.
+// Do not allow these estimates to authorize deposit/retrieval workflows.
+constexpr float BENCH_ESTIMATED_COUNTS_PER_GRAM = 1002.0f;
+#endif
 constexpr int32_t BOOT_TARE_RAW_SPREAD_MAX = 4000;
 #ifndef SAULI_HX711_ENABLED_MASK
 #define SAULI_HX711_ENABLED_MASK 0x0FFF
@@ -333,6 +339,13 @@ void telemetry() {
     slot["calibrated"] = s.calibrated;
     if (s.ready && s.calibrated && isfinite(s.filtered)) slot["grams"] = s.filtered;
     else slot["grams"] = nullptr;
+#if defined(SAULI_HX711_BENCH_CALIBRATION)
+    // Live, signed boot-tared change for the development monitor without a
+    // saved calibration factor. Kept separate from validated workflow grams.
+    if (!SWITCH_MODE && s.ready && s.tareReady && s.hasRaw && !s.calibrated)
+      slot["bench_estimated_grams"] =
+        float(int64_t(s.raw) - int64_t(s.tare)) / BENCH_ESTIMATED_COUNTS_PER_GRAM;
+#endif
     if (SWITCH_MODE && s.ready) slot["present"] = s.present;
     else slot["present"] = nullptr; // Pi owns HX711 logical occupancy
     slot["light_command"] = lightCommands[i];

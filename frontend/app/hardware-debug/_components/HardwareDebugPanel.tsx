@@ -8,8 +8,8 @@ type Slot = {
   code: string;
   ready?: boolean;
   tare_ready?: boolean;
-  calibrated?: boolean;
   grams?: number | null;
+  bench_estimated_grams?: number | null;
   raw?: number | null;
   fault?: string | null;
 };
@@ -31,6 +31,19 @@ const slotCodes = [
 ];
 // Temporarily not wired. Production firmware still requires all 12 channels.
 const missingSensors = new Set(["M-02", "M-04"]);
+
+// Calibrated grams when available; otherwise display the ESP bench estimate.
+// The bench estimate is visualization-only and does not enable real workflows.
+function liveGrams(slot: Slot | undefined): { value: number; estimated: boolean } | null {
+  if (!slot?.ready || !slot.tare_ready || slot.fault) return null;
+  if (typeof slot.grams === "number" && Number.isFinite(slot.grams)) {
+    return { value: slot.grams, estimated: false };
+  }
+  if (typeof slot.bench_estimated_grams === "number" && Number.isFinite(slot.bench_estimated_grams)) {
+    return { value: slot.bench_estimated_grams, estimated: true };
+  }
+  return null;
+}
 
 export default function HardwareDebugPanel() {
   const [units, setUnits] = useState<Unit[]>([]);
@@ -63,10 +76,8 @@ export default function HardwareDebugPanel() {
           for (const slot of unit.esp.slots || []) {
             if (missingSensors.has(slot.code)) continue;
             const key = `${prefix}:${slot.code}`;
-            const valid = active && slot.ready === true && slot.tare_ready === true &&
-              slot.calibrated === true && !slot.fault &&
-              typeof slot.grams === "number" && Number.isFinite(slot.grams);
-            if (!valid) {
+            const reading = active ? liveGrams(slot) : null;
+            if (!reading) {
               observations.current.delete(key);
               continue;
             }
@@ -74,7 +85,7 @@ export default function HardwareDebugPanel() {
             // Distinct ESP telemetry frames count as distinct samples even when
             // the stabilized raw counts happen to be identical.
             const sampleId = unit.esp.telemetry_seq ?? slot.raw ?? null;
-            const observation = observeWeightChange(previous, slot.grams as number, sampleId, slot.code);
+            const observation = observeWeightChange(previous, reading.value, sampleId, slot.code);
             observations.current.set(key, observation);
             nextDirections[key] = observation.lastDirection;
           }
@@ -132,20 +143,19 @@ export default function HardwareDebugPanel() {
         {slotCodes.map((code) => {
           const missing = missingSensors.has(code);
           const slot = unit?.esp.slots?.find((row) => row.code === code);
-          const ready = !missing && online && hx711 && slot?.ready === true &&
-            slot.tare_ready === true && slot.calibrated === true && !slot.fault &&
-            typeof slot.grams === "number" && Number.isFinite(slot.grams);
+          const reading = !missing && online && hx711 ? liveGrams(slot) : null;
+          const ready = reading !== null;
           const direction = directions[`${prefix}:${code}`];
           const state = missing ? "Not connected"
             : !online || !hx711 || !slot || !slot.ready || slot.fault ? "Unavailable"
             : !slot.tare_ready ? "Taring…"
-            : !slot.calibrated ? "Calibrate"
+            : !reading ? "No reading"
             : direction === "increased" ? "↑ Weight increased"
             : direction === "decreased" ? "↓ Weight decreased" : "Ready";
           return <article key={code} className={styles.slot} data-state={direction || "idle"}
             data-missing={missing || !ready}>
             <b>{code}</b>
-            <strong className={styles.grams}>{ready ? `${slot.grams!.toFixed(1)} g` : "—"}</strong>
+            <strong className={styles.grams}>{reading ? `${reading.estimated ? "≈" : ""}${reading.value.toFixed(1)} g` : "—"}</strong>
             <span className={styles.state}>{state}</span>
           </article>;
         })}
