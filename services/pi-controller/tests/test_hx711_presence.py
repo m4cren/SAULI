@@ -323,3 +323,107 @@ def test_partial_bench_never_invents_readings_for_disabled_slots():
     observed = session.overlay(copy.deepcopy(t))
     assert get(observed, "M-02")["present"] is None
     assert get(observed, "M-04")["present"] is None
+
+
+def bench_frame(*, seq=1, missing=("M-02", "M-04"), extra_unready=()):
+    """Real bench reports all 12 slots, with two disabled channels."""
+    t = reading(sequence=seq)
+    for slot in t["slots"]:
+        slot.update(grams=None, calibrated=False, bench_estimated_grams=0.0,
+                    present=None)
+        if slot["code"] in missing:
+            slot.update(ready=False, fault="disabled", tare_ready=False,
+                        bench_estimated_grams=None)
+        if slot["code"] in extra_unready:
+            slot.update(ready=False, fault="not_ready", tare_ready=False,
+                        bench_estimated_grams=None)
+    return t
+
+
+def test_partial_bench_live_sensors_still_work_if_one_other_enabled_sensor_is_unready():
+    t = bench_frame(extra_unready=("P-08",))
+    session = HX711PresenceSession({c: False for c in CODES}, t,
+                                   boot_id="bench", partial_bench=True)
+    assert "M-01" in session.slots
+    assert session.unavailable_slots == {"M-02", "M-04", "P-08"}
+    assert not session.only_disabled_slots_missing()
+    for seq in (2, 3):
+        t = bench_frame(seq=seq, extra_unready=("P-08",))
+        get(t, "M-01")["bench_estimated_grams"] = 23.0
+        session.observe(t, "bench")
+    assert get(session.overlay(copy.deepcopy(t)), "M-01")["present"] is True
+    assert get(session.overlay(copy.deepcopy(t)), "P-08")["present"] is None
+
+
+def test_pi_bench_medium_weight_change_and_missing_slots_do_not_block_local_evidence(tmp_path):
+    import asyncio
+    from uuid import uuid4
+    from test_direct_commands import make_service, command, set_door
+
+    async def run():
+        device_id = str(uuid4())
+        service, _ = make_service(tmp_path, device_id)
+        payload = command(device_id, "medium", "deposit")
+        service.esp.boot_id = "bench-boot"
+        service.esp.last_telemetry = bench_frame()
+        service._validate_direct_unlock(payload, "medium")
+        service._start_local_operation(payload, {"workflow_id": str(uuid4())})
+        assert service._hx_session is not None
+        assert service._hx_session.only_disabled_slots_missing()
+        assert service._hx_monitor_error is None
+        service.door_workflow.start(payload["id"], "medium", "closed")
+        service.door_workflow.pulsing()
+        service.door_workflow.unlock_activated()
+        set_door(service, "medium", "open")
+        for seq in (2, 3):
+            t = bench_frame(seq=seq)
+            get(t, "M-01")["bench_estimated_grams"] = 32.0
+            await service._observe_local_telemetry(t)
+        assert service._local_provisional
+        assert service._local_present["M-01"] is True
+        assert not service._local_violations
+        set_door(service, "medium", "closed")
+        t = bench_frame(seq=4)
+        get(t, "M-01")["bench_estimated_grams"] = 32.0
+        await service._observe_local_telemetry(t)
+        evidence, error = service._local_completion_evidence(t)
+        assert error is None
+        assert evidence["verified"]
+        assert evidence["unmonitored_slots"] == ["M-02", "M-04"]
+        assert evidence["observed_slots"]["M-02"] is None
+        assert evidence["observed_slots"]["M-04"] is None
+        assert evidence["observed_slots"]["M-01"] is True
+        assert evidence["sensor_source"] == "esp32_hx711_bench_partial"
+
+    asyncio.run(run())
+
+
+def test_pi_bench_unready_assigned_sensor_does_not_prove_placement(tmp_path):
+    from uuid import uuid4
+    from test_direct_commands import make_service, command
+    device_id = str(uuid4())
+    service, _ = make_service(tmp_path, device_id)
+    service.esp.boot_id = "bench-boot"
+    service.esp.last_telemetry = bench_frame(extra_unready=("M-01",))
+    payload = command(device_id, "medium", "deposit")
+    service._start_local_operation(payload, None)
+    assert service._hx_session is not None
+    assert "M-01" not in service._hx_session.slots
+    assert service._hx_monitor_error == "assigned_sensor_unavailable"
+    assert not service._local_provisional
+
+
+def test_bench_late_ready_channel_can_join_before_door_opens():
+    expected = {c: False for c in CODES}
+    t = bench_frame(extra_unready=("M-01",))
+    session = HX711PresenceSession(expected, t, boot_id="boot", partial_bench=True)
+    assert "M-01" not in session.slots
+    recovered = bench_frame(seq=2)
+    assert session.capture_late_ready(recovered) == ["M-01"]
+    assert session.unavailable_slots == {"M-02", "M-04"}
+    assert session.only_disabled_slots_missing()
+    for seq in (3, 4):
+        changed = bench_frame(seq=seq)
+        get(changed, "M-01")["bench_estimated_grams"] = 35
+        session.observe(changed, "boot")
+    assert session.slots["M-01"].present

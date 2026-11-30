@@ -46,15 +46,22 @@ class HX711PresenceSession:
         if set(measurements) != set(expected):
             raise ValueError("hx711_sensor_data_incomplete")
         self.slots: dict[str, SlotChange] = {}
+        self.unavailable_slots: set[str] = set()
+        self._expected_unavailable: dict[str, bool] = {}
         for code, present in expected.items():
             row = measurements[code]
             reading = self._reading(row)
             if not self._healthy(row):
-                if partial_bench and row.get("fault") == "disabled":
-                    # M-02 and M-04: no measurements, no fabricated evidence.
+                if partial_bench:
+                    # Bench mode: a bad channel cannot silence all connected
+                    # sensors. It remains unverified, never an item event.
+                    self.unavailable_slots.add(code)
+                    self._expected_unavailable[code] = present
                     continue
                 raise ValueError("hx711_sensor_not_ready")
             self.slots[code] = SlotChange(float(reading), present, present)
+        if not self.slots:
+            raise ValueError("hx711_no_usable_sensors")
 
     @staticmethod
     def is_partial_bench(telemetry: dict) -> bool:
@@ -139,6 +146,31 @@ class HX711PresenceSession:
                     state.present = desired
                     state.candidate = None
                     state.samples = 0
+
+    def capture_late_ready(self, telemetry: dict) -> list[str]:
+        """Recover a boot-tared channel while the door is still closed.
+
+        Caller must establish that no authorized door has opened yet; after
+        opening, the baseline might already include the user's item movement.
+        """
+        if self.invalid:
+            return []
+        rows = {row.get("code"): row for row in telemetry.get("slots", [])
+                if isinstance(row, dict)}
+        recovered = []
+        for code in sorted(self.unavailable_slots):
+            row = rows.get(code, {})
+            if self._healthy(row):
+                expected = self._expected_unavailable[code]
+                self.slots[code] = SlotChange(float(self._reading(row)), expected, expected)
+                recovered.append(code)
+        self.unavailable_slots.difference_update(recovered)
+        return recovered
+
+    def only_disabled_slots_missing(self) -> bool:
+        """Bench finalization requires every live channel healthy."""
+        return (self.partial_bench and self.unavailable_slots == {"M-02", "M-04"}
+                and not self.invalid)
 
     def overlay(self, telemetry: dict) -> dict:
         """Decorate a copied telemetry frame; do not alter raw ESP data."""

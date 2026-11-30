@@ -236,6 +236,7 @@ class HardwareService:
         # Cleared at every new/synchronized workflow; does not touch ESP inputs.
         self._simulated_presence: dict[str, bool] = {}
         self._hx_session: HX711PresenceSession | None = None
+        self._hx_monitor_error: str | None = None
         # Test-only wrong-lift incidents for empty alternative compartments.
         # These are warnings, NOT fabricated item-presence readings.
         self._simulated_wrong_lifts: set[str] = set()
@@ -573,24 +574,11 @@ class HardwareService:
             "close_boot_id": None,
         }
         self._hx_session = None
+        self._hx_monitor_error = None
         current = self.esp.last_telemetry or {}
         if current.get("sensor_mode") == "hx711":
-            try:
-                self._hx_session = HX711PresenceSession(
-                    expected, current,
-                    threshold_g=float(self.settings.get("hx711_pocket_change_threshold_g", 4.0)),
-                    medium_threshold_g=float(self.settings.get("hx711_medium_change_threshold_g", 8.0)),
-                    restore_g=float(self.settings.get("hx711_restore_threshold_g", 2.0)),
-                    stable_samples=int(self.settings.get("hx711_stable_telemetry_samples", 2)),
-                    slot_thresholds_g=self.settings.get("hx711_slot_thresholds_g", {}),
-                    boot_id=self.esp.boot_id or "",
-                    partial_bench=HX711PresenceSession.is_partial_bench(current))
-            except ValueError as exc:
-                # The authorized door can open, but an unavailable sensor
-                # cannot be treated as proof of item placement/removal.
-                self._hx_session = None
-                log_event("hx711_monitor_unavailable", reason=str(exc),
-                          assigned_slot=assigned)
+            self._initialize_hx_monitor(current)
+
         self._local_present = expected.copy()
         self._simulated_presence = (expected.copy()
             if self.settings.get("sensor_simulation_enabled", False) else {})
@@ -600,6 +588,35 @@ class HardwareService:
         self._local_provisional = False
         self._awaiting_backend_finalization = False
         self._finalization_error = None
+        self._changed()
+
+    def _initialize_hx_monitor(self, telemetry: dict) -> None:
+        operation = self._local_operation
+        if operation is None or self._hx_session is not None:
+            return
+        try:
+            monitor = HX711PresenceSession(
+                operation["expected"], telemetry,
+                threshold_g=float(self.settings.get("hx711_pocket_change_threshold_g", 4.0)),
+                medium_threshold_g=float(self.settings.get("hx711_medium_change_threshold_g", 8.0)),
+                restore_g=float(self.settings.get("hx711_restore_threshold_g", 2.0)),
+                stable_samples=int(self.settings.get("hx711_stable_telemetry_samples", 2)),
+                slot_thresholds_g=self.settings.get("hx711_slot_thresholds_g", {}),
+                boot_id=self.esp.boot_id or "",
+                partial_bench=HX711PresenceSession.is_partial_bench(telemetry))
+        except ValueError as exc:
+            reason = str(exc)
+            if self._hx_monitor_error != reason:
+                log_event("hx711_monitor_unavailable", reason=reason,
+                          assigned_slot=operation["assigned_slot"])
+            self._hx_monitor_error = reason
+            return
+        self._hx_session = monitor
+        self._hx_monitor_error = ("assigned_sensor_unavailable" if
+                                  operation["assigned_slot"] not in monitor.slots else None)
+        log_event("hx711_monitor_started", assigned_slot=operation["assigned_slot"],
+                  monitored_slots=sorted(monitor.slots),
+                  unavailable_slots=sorted(monitor.unavailable_slots))
         self._changed()
 
     def _local_warning_snapshot(self) -> dict:
@@ -783,10 +800,26 @@ class HardwareService:
         if self._local_operation is None:
             return
         if telemetry.get("sensor_mode") == "hx711" and self._hx_session is None:
-            # Missing sensors may not block the door, but they cannot prove a
-            # completed placement or retrieval either.
-            return
+            # At unlock we may have caught the ESP before it finished startup
+            # tare. Capture a fresh reference only while the door is still
+            # CLOSED, before anybody can place or lift the item.
+            if (self._local_operation.get("opened_at") is None
+                    and self.gpio.doors[self._local_operation["door"]].snapshot()["door"] == "closed"):
+                self._initialize_hx_monitor(telemetry)
+            if self._hx_session is None:
+                return
         if self._hx_session is not None:
+            # A channel that was still boot-taring at unlock may join the
+            # monitor later, but NEVER after the authorized door opens.
+            operation = self._local_operation
+            if (operation.get("opened_at") is None
+                    and self.gpio.doors[operation["door"]].snapshot()["door"] == "closed"):
+                recovered = self._hx_session.capture_late_ready(telemetry)
+                if recovered:
+                    log_event("hx711_monitor_slots_ready", slots=recovered)
+                    if operation["assigned_slot"] in recovered:
+                        self._hx_monitor_error = None
+                    self._changed()
             self._hx_session.observe(telemetry, self.esp.boot_id)
         readings = self._simulated_telemetry(telemetry).get("slots")
         if not isinstance(readings, list):
@@ -822,17 +855,35 @@ class HardwareService:
         observed = {row.get("code"): row for row in readings if isinstance(row, dict)}
         if set(observed) != PRESENCE_SLOTS:
             return None, "SENSOR_DATA_INCOMPLETE"
-        present: dict[str, bool] = {}
+        monitor = self._hx_session if telemetry.get("sensor_mode") == "hx711" else None
+        bench_missing = (monitor.unavailable_slots if monitor is not None
+                         and monitor.only_disabled_slots_missing() else set())
+        # Only M-02/M-04 may be excluded during the explicitly masked bench
+        # build. Never treat any other failed or missing sensor as empty.
+        if monitor is not None and (monitor.invalid or
+                (monitor.unavailable_slots and not bench_missing)):
+            return None, "SENSOR_DATA_INCOMPLETE"
+        present: dict[str, bool | None] = {}
         for code, reading in observed.items():
+            if code in bench_missing:
+                if (code == operation["assigned_slot"] or
+                        reading.get("fault") != "disabled" or
+                        reading.get("ready") is not False):
+                    return None, "SENSOR_DATA_INCOMPLETE"
+                present[code] = None
+                continue
             if (reading.get("ready") is not True or reading.get("fault") not in {None, ""}
                     or type(reading.get("present")) is not bool):
                 return None, "SENSOR_DATA_INCOMPLETE"
             present[code] = reading["present"]
-        self._local_present = present
+        self._local_present.update({code: state for code, state in present.items()
+                                    if type(state) is bool})
         self._recompute_local_security()
         expected = operation["expected"].copy()
         expected[operation["assigned_slot"]] = operation["target_present"]
-        if present != expected or self._local_violations or not self._local_provisional:
+        if (any(present[code] != value for code, value in expected.items()
+                if code not in bench_missing)
+                or self._local_violations or not self._local_provisional):
             return None, "LOCAL_SENSOR_STATE_INVALID"
         return {
             "verified": True,
@@ -843,6 +894,7 @@ class HardwareService:
             "assigned_slot": operation["assigned_slot"],
             "expected_slots": operation["expected"].copy(),
             "observed_slots": present.copy(),
+            "unmonitored_slots": sorted(bench_missing),
             "opened_at": operation.get("opened_at"),
             "closed_at": operation.get("closed_at"),
             "verified_at": datetime.now(UTC).isoformat(),
@@ -850,6 +902,7 @@ class HardwareService:
             "telemetry_sequence": sequence,
             "sensor_source": ("operator_simulation"
                 if self.settings.get("sensor_simulation_enabled", False)
+                else "esp32_hx711_bench_partial" if bench_missing
                 else "esp32_hx711" if self._hx_session is not None else "esp32_switch"),
         }, None
 
@@ -892,6 +945,7 @@ class HardwareService:
         self._local_operation = None
         self._local_present = {}
         self._hx_session = None
+        self._hx_monitor_error = None
         self._simulated_presence = {}
         self._simulated_wrong_lifts.clear()
         self._local_violations = {}
@@ -1003,7 +1057,10 @@ class HardwareService:
                 "local_warning": self._local_warning_snapshot(),
                 "door_workflow": self.door_workflow.snapshot(),
                 "sensor_simulation_active": bool(self._simulated_presence),
-                "hx711_session_active": self._hx_session is not None}
+                "hx711_session_active": self._hx_session is not None,
+                "hx711_monitor_error": self._hx_monitor_error,
+                "hx711_monitored_slots": sorted(self._hx_session.slots) if self._hx_session else [],
+                "hx711_unavailable_slots": sorted(self._hx_session.unavailable_slots) if self._hx_session else []}
 
     def _direct_event_snapshot(self) -> dict:
         """Detach queued evidence from mutable ESP/event dictionaries."""
