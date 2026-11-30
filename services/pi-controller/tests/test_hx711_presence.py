@@ -56,7 +56,7 @@ def test_placement_and_wrong_compartment_restoration():
 def test_noise_and_stale_frames_do_not_generate_events():
     initial = reading()
     session = HX711PresenceSession({c: False for c in CODES}, initial, boot_id="boot")
-    for seq, grams in ((2, 1), (3, 4), (4, 8), (5, 2), (6, 8), (7, 0)):
+    for seq, grams in ((2, 1), (3, 3.5), (4, 8), (5, 2), (6, 8), (7, 0)):
         session.observe(update(initial, "P-03", grams, seq), "boot")
     assert session.slots["P-03"].present is False
     moved = update(initial, "P-03", 10, 9)
@@ -219,3 +219,70 @@ def test_debug_reports_confirmed_lift_and_reboot_invalidates_it():
     assert get(session.overlay(sample), "P-01")["movement"] == "lifted"
     session.observe(update(initial, "P-01", -69, 4), "new")
     assert get(session.overlay(sample), "P-01")["movement"] is None
+
+
+def test_global_pocket_change_threshold_four_grams_both_directions():
+    initial = reading()
+    session = HX711PresenceSession({c: False for c in CODES}, initial, boot_id="pocket")
+    for seq in (2, 3):
+        session.observe(update(initial, "P-01", 3.9, seq), "pocket")
+    assert not session.slots["P-01"].present  # below pocket tolerance
+    for seq in (4, 5):
+        session.observe(update(initial, "P-01", 4.0, seq), "pocket")
+    assert session.slots["P-01"].present
+    for seq in (6, 7):
+        session.observe(update(initial, "P-01", 0.1, seq), "pocket")
+    assert not session.slots["P-01"].present  # restored to baseline
+
+
+def test_global_medium_change_threshold_eight_grams_both_directions():
+    initial = reading()
+    expected = {c: c == "M-01" for c in CODES}
+    session = HX711PresenceSession(expected, initial, boot_id="medium")
+    for seq in (2, 3):
+        session.observe(update(initial, "M-01", -7.9, seq), "medium")
+    assert session.slots["M-01"].present  # below medium tolerance
+    for seq in (4, 5):
+        session.observe(update(initial, "M-01", -8.0, seq), "medium")
+    assert not session.slots["M-01"].present
+    for seq in (6, 7):
+        session.observe(update(initial, "M-01", -0.2, seq), "medium")
+    assert session.slots["M-01"].present  # wrong item returned
+
+
+def test_category_thresholds_apply_to_wrong_compartment_events():
+    initial = reading()
+    session = HX711PresenceSession({c: False for c in CODES}, initial, boot_id="wrong")
+    for seq in (2, 3):
+        t = update(update(initial, "P-02", 4.5, seq), "M-03", 7.5, seq)
+        session.observe(t, "wrong")
+    assert session.slots["P-02"].present  # wrong placement at pocket
+    assert not session.slots["M-03"].present  # medium below threshold
+    for seq in (4, 5):
+        t = update(initial, "M-03", 8.5, seq)
+        session.observe(t, "wrong")
+    assert session.slots["M-03"].present
+
+
+def test_hardware_threshold_configuration_defaults_and_bounds(tmp_path):
+    import json
+    from sauli_pi.hardware_service import load_hardware
+
+    def config(**changes):
+        path = tmp_path / "hardware.json"
+        path.write_text(json.dumps({"mode": "simulation", **changes}))
+        return load_hardware(path)
+
+    settings = config(hx711_change_threshold_g=5)  # legacy key must not supersede new defaults
+    assert settings["hx711_pocket_change_threshold_g"] == 4.0
+    assert settings["hx711_medium_change_threshold_g"] == 8.0
+    assert config(hx711_pocket_change_threshold_g=3.0)["hx711_pocket_change_threshold_g"] == 3.0
+    assert config(hx711_medium_change_threshold_g=10.0)["hx711_medium_change_threshold_g"] == 10.0
+    with pytest.raises(ValueError):
+        config(hx711_pocket_change_threshold_g=2.9)
+    with pytest.raises(ValueError):
+        config(hx711_medium_change_threshold_g=10.1)
+    with pytest.raises(ValueError):
+        config(hx711_slot_thresholds_g={"M-03": 4.0})
+    with pytest.raises(ValueError):
+        config(hx711_slot_thresholds_g={"P-01": 8.0})

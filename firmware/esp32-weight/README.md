@@ -65,8 +65,8 @@ bench calibration and complete testing. An ordinary `pio run` or upload with
 no environment selection continues to use the original switch firmware.
 
 All enabled sensors must be connected and ready. **Temporary installation:
-M-04 has no HX711, so the bench build enables the other 11 channels
-(`SAULI_HX711_ENABLED_MASK=0x07FF`).** The normal HX711 production build
+M-02 and M-04 have no HX711 modules, so the bench build enables the other 10 channels
+(`SAULI_HX711_ENABLED_MASK=0x05FF`).** The normal HX711 production build
 continues to require all 12 sensors (`0x0FFF`). Do not try an authorized
 production workflow with M-04 missing: the Pi intentionally rejects unlock
 when any of the 12 sensors is not ready.
@@ -107,7 +107,8 @@ calling the transaction successful. An idle reboot is supported.
 Hardware config keys (Pi's `/etc/sauli/hardware.json`):
 
 ```json
-"hx711_change_threshold_g": 5.0,
+"hx711_pocket_change_threshold_g": 4.0,
+"hx711_medium_change_threshold_g": 8.0,
 "hx711_restore_threshold_g": 2.0,
 "hx711_stable_telemetry_samples": 2,
 "hx711_slot_thresholds_g": {}
@@ -115,13 +116,22 @@ Hardware config keys (Pi's `/etc/sauli/hardware.json`):
 
 These are **initial testing defaults**, not proven thresholds for the actual
 platform. Measure the worst-case light-item signal and idle noise and tune
-per installation before real use. They do not change the existing switch mode.
+per installation before real use. Pocket thresholds must remain within 3–5 g
+and medium thresholds within 5–10 g (including per-slot overrides).
+The read-only `/hardware-debug` display uses the same 4 g / 8 g
+category thresholds; Pi workflow checks use the configured values.
+The legacy `hx711_change_threshold_g` single threshold is ignored by the Pi;
+use the separate pocket and medium keys above. These thresholds do not
+change the existing switch mode.
 Disable `sensor_simulation_enabled` for real sensor testing.
 
-`/hardware-debug` shows signed grams relative to startup tare, raw counts,
-DT GPIO, calibration/boot-tare state, and workflow weight change relative to
-the Pi's pre-opening baseline. This public page remains **read only**. It
-cannot tare sensors or command doors.
+`/hardware-debug` shows only the 12 compartment cards with signed grams
+relative to startup tare and simple increased/decreased weight indications.
+M-02 and M-04 are displayed as not connected. Direction indicators are
+read-only debugging hints after two fresh changes above the display threshold,
+not occupancy evidence. Sensor calibration with a known mass is still
+required before meaningful gram readings appear. The public page cannot tare
+sensors or command doors.
 
 **Known constraints:** A failed/missing sensor blocks real HX711 door unlock.
 One HX711 supporting one leg only may produce unreliable readings for objects

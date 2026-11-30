@@ -105,15 +105,19 @@ def load_hardware(path: Path) -> dict:
         raise ValueError("Sensor simulation requires real hardware in direct transport mode")
     # HX711 is opt-in firmware; no switch behavior is changed by these settings.
     for key, default, minimum, maximum in (
-        ("hx711_change_threshold_g", 5.0, 0.5, 100.0),
-        ("hx711_restore_threshold_g", 2.0, 0.1, 50.0),
+        ("hx711_pocket_change_threshold_g", 4.0, 3.0, 5.0),
+        ("hx711_medium_change_threshold_g", 8.0, 5.0, 10.0),
+        ("hx711_restore_threshold_g", 2.0, 0.1, 3.0),
     ):
         number = value.get(key, default)
         if type(number) not in (int, float) or not minimum <= number <= maximum:
             raise ValueError(f"Invalid {key}")
         value[key] = float(number)
-    if value["hx711_restore_threshold_g"] >= value["hx711_change_threshold_g"]:
-        raise ValueError("HX711 restore threshold must be below change threshold")
+    if value["hx711_restore_threshold_g"] >= min(
+        value["hx711_pocket_change_threshold_g"],
+        value["hx711_medium_change_threshold_g"],
+    ):
+        raise ValueError("HX711 restore threshold must be below both change thresholds")
     stable = value.get("hx711_stable_telemetry_samples", 2)
     if type(stable) is not int or not 2 <= stable <= 8:
         raise ValueError("Invalid hx711_stable_telemetry_samples")
@@ -121,8 +125,9 @@ def load_hardware(path: Path) -> dict:
     overrides = value.get("hx711_slot_thresholds_g", {})
     if (not isinstance(overrides, dict) or any(
             code not in PRESENCE_SLOTS or type(amount) not in (float, int)
-            or not 0.5 <= amount <= 100.0 or
-            amount <= value["hx711_restore_threshold_g"]
+            or not (3.0 <= amount <= 5.0 if code.startswith("P-")
+                    else 5.0 <= amount <= 10.0)
+            or amount <= value["hx711_restore_threshold_g"]
             for code, amount in overrides.items())):
         raise ValueError("Invalid hx711_slot_thresholds_g")
     value["hx711_slot_thresholds_g"] = overrides
@@ -574,7 +579,8 @@ class HardwareService:
         if current.get("sensor_mode") == "hx711":
             self._hx_session = HX711PresenceSession(
                 expected, current,
-                threshold_g=float(self.settings.get("hx711_change_threshold_g", 5.0)),
+                threshold_g=float(self.settings.get("hx711_pocket_change_threshold_g", 4.0)),
+                medium_threshold_g=float(self.settings.get("hx711_medium_change_threshold_g", 8.0)),
                 restore_g=float(self.settings.get("hx711_restore_threshold_g", 2.0)),
                 stable_samples=int(self.settings.get("hx711_stable_telemetry_samples", 2)),
                 slot_thresholds_g=self.settings.get("hx711_slot_thresholds_g", {}),

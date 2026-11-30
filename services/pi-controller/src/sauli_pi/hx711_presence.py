@@ -25,11 +25,13 @@ class HX711PresenceSession:
     """Convert stable signed changes into the existing boolean presence contract."""
 
     def __init__(self, expected: dict[str, bool], telemetry: dict, *,
-                 threshold_g: float = 5.0, restore_g: float = 2.0,
+                 threshold_g: float = 4.0, medium_threshold_g: float = 8.0,
+                 restore_g: float = 2.0,
                  stable_samples: int = 2, boot_id: str,
                  slot_thresholds_g: dict[str, float] | None = None):
         self.boot_id = boot_id
         self.threshold_g = threshold_g
+        self.medium_threshold_g = medium_threshold_g
         self.slot_thresholds_g = slot_thresholds_g or {}
         self.restore_g = restore_g
         self.stable_samples = stable_samples
@@ -55,6 +57,12 @@ class HX711PresenceSession:
     @staticmethod
     def _valid_number(value: object) -> bool:
         return type(value) in (float, int) and math.isfinite(value)
+
+    def _change_threshold(self, code: str) -> float:
+        # Use the same category-wide minimum change for deposits, retrievals,
+        # and wrong-compartment detection. Per-slot calibration can override it.
+        default = self.threshold_g if code.startswith("P-") else self.medium_threshold_g
+        return self.slot_thresholds_g.get(code, default)
 
     def observe(self, telemetry: dict, boot_id: str | None) -> None:
         if self.invalid:
@@ -88,9 +96,9 @@ class HX711PresenceSession:
             # A return near the original baseline explicitly restores state.
             if abs(state.delta) <= self.restore_g:
                 desired = state.expected
-            elif not state.expected and state.delta >= self.slot_thresholds_g.get(code, self.threshold_g):
+            elif not state.expected and state.delta >= self._change_threshold(code):
                 desired = True
-            elif state.expected and state.delta <= -self.slot_thresholds_g.get(code, self.threshold_g):
+            elif state.expected and state.delta <= -self._change_threshold(code):
                 desired = False
             else:
                 state.candidate = None
