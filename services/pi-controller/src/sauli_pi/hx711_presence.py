@@ -19,6 +19,11 @@ class SlotChange:
     candidate: bool | None = None
     samples: int = 0
     delta: float = 0.0
+    # Reading at the most recent confirmed transition. While an item is
+    # lifted/placed in the wrong slot, this tracks the extreme measured load
+    # so returning it is an *opposite weight change*, not a demand to hit the
+    # original startup/workflow weight again.
+    change_reference: float = 0.0
 
 
 class HX711PresenceSession:
@@ -59,7 +64,8 @@ class HX711PresenceSession:
                     self._expected_unavailable[code] = present
                     continue
                 raise ValueError("hx711_sensor_not_ready")
-            self.slots[code] = SlotChange(float(reading), present, present)
+            self.slots[code] = SlotChange(
+                float(reading), present, present, change_reference=float(reading))
         if not self.slots:
             raise ValueError("hx711_no_usable_sensors")
 
@@ -120,19 +126,45 @@ class HX711PresenceSession:
                 state.candidate = None
                 state.samples = 0
                 continue
-            state.delta = float(grams) - state.baseline
-            # Positive change means placement, negative means removal.
-            # A return near the original baseline explicitly restores state.
-            if abs(state.delta) <= self.restore_g:
-                desired = state.expected
-            elif not state.expected and state.delta >= self._change_threshold(code):
-                desired = True
-            elif state.expected and state.delta <= -self._change_threshold(code):
-                desired = False
+            current = float(grams)
+            state.delta = current - state.baseline  # Diagnostics only.
+            threshold = self._change_threshold(code)
+            # A quarter-gram of reverse-edge hysteresis prevents a returned
+            # item sitting just below the original trigger (for example 7.8 g
+            # of reversal after an 8 g lift) from staying in warning forever.
+            # It is NOT a tolerance around the old baseline.
+            reverse_threshold = max(self.restore_g, threshold - 0.25)
+            reference = state.change_reference
+            # Detect a *directional weight change*, independent of the item's
+            # measured mass or its original load distribution. For example:
+            # occupied -> stable decrease -> lifted; lifted -> stable increase
+            # from the removed level -> returned. An item does not have to put
+            # the platform back at its initial baseline to clear a warning.
+            if state.present == state.expected:
+                if state.expected and reference - current >= threshold:
+                    desired = False
+                elif not state.expected and current - reference >= threshold:
+                    desired = True
+                else:
+                    state.candidate = None
+                    state.samples = 0
+                    continue
             else:
-                state.candidate = None
-                state.samples = 0
-                continue
+                # The item's load can keep settling after the first confirmed
+                # movement. Track the lowest lifted / highest placed level and
+                # wait for a stable reverse edge from that level.
+                if state.expected:  # Originally occupied, now lifted.
+                    reference = min(reference, current)
+                    state.change_reference = reference
+                    desired = True if current - reference >= reverse_threshold else None
+                else:  # Originally empty, now incorrectly filled.
+                    reference = max(reference, current)
+                    state.change_reference = reference
+                    desired = False if reference - current >= reverse_threshold else None
+                if desired is None:
+                    state.candidate = None
+                    state.samples = 0
+                    continue
             if desired == state.present:
                 state.candidate = None
                 state.samples = 0
@@ -144,6 +176,9 @@ class HX711PresenceSession:
                     state.samples = 1
                 if state.samples >= self.stable_samples:
                     state.present = desired
+                    # Use the confirmed reading as the new edge anchor; the
+                    # original workflow baseline stays unchanged for diagnostics.
+                    state.change_reference = current
                     state.candidate = None
                     state.samples = 0
 
@@ -162,7 +197,9 @@ class HX711PresenceSession:
             row = rows.get(code, {})
             if self._healthy(row):
                 expected = self._expected_unavailable[code]
-                self.slots[code] = SlotChange(float(self._reading(row)), expected, expected)
+                reading = float(self._reading(row))
+                self.slots[code] = SlotChange(
+                    reading, expected, expected, change_reference=reading)
                 recovered.append(code)
         self.unavailable_slots.difference_update(recovered)
         return recovered
