@@ -11,7 +11,15 @@
 // ESP32-S3 GPIO numbers. This board is one controller for 8 pocket and 4 medium slots.
 constexpr uint8_t DATA_PIN = 1, CLOCK_PIN = 2, LATCH_PIN = 21, HX_CLOCK_PIN = 47;
 constexpr uint8_t UART_RX = 44, UART_TX = 43;
-constexpr uint32_t BAUD = 115200, TELEMETRY_MS = 1000, SENSOR_TIMEOUT_MS = 3000;
+constexpr uint32_t BAUD = 115200, SENSOR_TIMEOUT_MS = 3000;
+// HX711: send fresh readings about 3x/second for faster placement, lifting and
+// wrong-item restoration without saturating the 115200-baud UART.
+#if defined(SAULI_SENSOR_MODE_HX711)
+constexpr uint32_t TELEMETRY_MS = 350;
+#else
+// The legacy switch build retains its 1-second cadence.
+constexpr uint32_t TELEMETRY_MS = 1000;
+#endif
 constexpr uint32_t DOOR_STATE_TIMEOUT_MS = 7000;
 constexpr uint16_t MAX_LINE = 4096;
 // Calibration is for change sensitivity and debug only; logical occupancy is

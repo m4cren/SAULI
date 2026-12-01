@@ -170,6 +170,42 @@ def test_authorized_direct_unlock_holds_exact_gpio_once(tmp_path, door, pin):
     assert service._last_unlock["deactivated_at"] is None
 
 
+def test_authorized_reed_open_beeps_once_then_clears(tmp_path):
+    service, _settings = make_service(tmp_path, str(uuid4()))
+    payload = command(service.settings["device_id"], "medium")
+    assert asyncio.run(service.execute_direct_command(payload))["status"] == "acked"
+
+    # Initial sampling establishes a closed baseline, not a false open edge.
+    service.record_door_changes()
+    assert service.gpio.outputs["buzzer"] is False
+    set_door(service, "medium", "open")
+    assert service.gpio.outputs["buzzer"] is True
+    until = service._door_open_chime_until
+    assert until is not None and until > time.monotonic()
+
+    # When the acknowledgement expires, the buzzer goes off without blocking.
+    service._door_open_chime_until = time.monotonic() - 0.1
+    service._set_buzzer(False)
+    assert service.gpio.outputs["buzzer"] is False
+
+
+def test_door_chime_cannot_silence_an_active_wrong_item_alarm(tmp_path):
+    service, _settings = make_service(tmp_path, str(uuid4()))
+    payload = command(service.settings["device_id"], "pocket")
+    assert asyncio.run(service.execute_direct_command(payload))["status"] == "acked"
+    service.record_door_changes()
+    set_door(service, "pocket", "open")
+    assert service.gpio.outputs["buzzer"] is True
+
+    service._local_violations = {"P-02": "wrong_removal"}
+    service._door_open_chime_until = time.monotonic() - 0.1
+    service._set_buzzer(bool(service._local_violations))
+    assert service.gpio.outputs["buzzer"] is True
+    service._local_violations = {}
+    service._set_buzzer(False)
+    assert service.gpio.outputs["buzzer"] is False
+
+
 def test_direct_endpoint_rejects_unauthenticated_command(tmp_path):
     device_id = str(uuid4())
     service, settings = make_service(tmp_path, device_id)

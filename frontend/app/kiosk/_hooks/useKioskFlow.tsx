@@ -140,7 +140,9 @@ function useKioskFlow() {
       finally { polling = false; }
     }
     void poll();
-    const interval = window.setInterval(() => void poll(), 1000);
+    // Poll more often while a door workflow is active; the in-flight guard
+    // above prevents overlapping requests on a slow network.
+    const interval = window.setInterval(() => void poll(), 350);
     return () => { active = false; window.clearInterval(interval); };
   }, [state.screen, state.assignment, state.validatedRetrieval, state.modal]);
 
