@@ -249,6 +249,10 @@ def test_failed_presence_upload_does_not_starve_heartbeat_or_unlock(
             await asyncio.gather(publisher, return_exceptions=True)
 
     asyncio.run(exercise())
+    # No GPIO sample loop runs in this mocked publisher test. Advance the
+    # short unlock buzzer acknowledgment before checking idle outputs.
+    service._unlock_chime_until = time.monotonic() - 0.1
+    service._set_buzzer(False)
     service.gpio.close()
     assert presence_attempts == 2
     assert heartbeat_counts[:2] == [1, 0]

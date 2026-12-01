@@ -170,35 +170,53 @@ def test_authorized_direct_unlock_holds_exact_gpio_once(tmp_path, door, pin):
     assert service._last_unlock["deactivated_at"] is None
 
 
-def test_authorized_reed_open_beeps_once_then_clears(tmp_path):
+def test_authorized_solenoid_unlock_beeps_immediately_not_on_reed_open(tmp_path):
     service, _settings = make_service(tmp_path, str(uuid4()))
     payload = command(service.settings["device_id"], "medium")
-    assert asyncio.run(service.execute_direct_command(payload))["status"] == "acked"
 
-    # Initial sampling establishes a closed baseline, not a false open edge.
-    service.record_door_changes()
+    service.record_door_changes()  # closed baseline, no beep at startup
     assert service.gpio.outputs["buzzer"] is False
-    set_door(service, "medium", "open")
-    assert service.gpio.outputs["buzzer"] is True
-    until = service._door_open_chime_until
-    assert until is not None and until > time.monotonic()
+    assert service._unlock_chime_until is None
 
-    # When the acknowledgement expires, the buzzer goes off without blocking.
-    service._door_open_chime_until = time.monotonic() - 0.1
+    assert asyncio.run(service.execute_direct_command(payload))["status"] == "acked"
+    assert service.gpio.outputs["medium_solenoid"] is True
+    assert service.gpio.outputs["buzzer"] is True  # before reed switch opens
+    until = service._unlock_chime_until
+    assert until is not None and 0 < until - time.monotonic() <= 0.65
+
+    set_door(service, "medium", "open")
+    assert service._unlock_chime_until == until  # reed must not retrigger chime
+
+    service._unlock_chime_until = time.monotonic() - 0.1
     service._set_buzzer(False)
     assert service.gpio.outputs["buzzer"] is False
+    set_door(service, "medium", "closed")
+    assert service.gpio.outputs["buzzer"] is False
 
 
-def test_door_chime_cannot_silence_an_active_wrong_item_alarm(tmp_path):
+def test_failed_unlock_never_starts_chime(tmp_path):
+    service, _settings = make_service(tmp_path, str(uuid4()), mismatch=True)
+    service.record_door_changes()
+    result = asyncio.run(service.execute_direct_command(
+        command(service.settings["device_id"], "pocket")))
+    assert result["status"] == "failed"
+    assert service.gpio.outputs["pocket_solenoid"] is False
+    assert service.gpio.outputs["buzzer"] is False
+    assert service._unlock_chime_until is None
+
+
+def test_unlock_chime_cannot_silence_an_active_wrong_item_alarm(tmp_path):
     service, _settings = make_service(tmp_path, str(uuid4()))
     payload = command(service.settings["device_id"], "pocket")
     assert asyncio.run(service.execute_direct_command(payload))["status"] == "acked"
+    until = service._unlock_chime_until
     service.record_door_changes()
     set_door(service, "pocket", "open")
     assert service.gpio.outputs["buzzer"] is True
+    assert service._unlock_chime_until == until
 
     service._local_violations = {"P-02": "wrong_removal"}
-    service._door_open_chime_until = time.monotonic() - 0.1
+    service._unlock_chime_until = time.monotonic() - 0.1
     service._set_buzzer(bool(service._local_violations))
     assert service.gpio.outputs["buzzer"] is True
     service._local_violations = {}
@@ -276,6 +294,10 @@ def test_local_deposit_success_is_provisional_and_reversal_warns_until_corrected
     payload = command(service.settings["device_id"], "pocket")
     assert asyncio.run(service.execute_direct_command(payload))["code"] == "unlock_held"
     assert service.gpio.outputs["pocket_solenoid"] is True
+    # Fast-forward only the unlock acknowledgment; this test exercises the
+    # independent, longer-lived wrong-item alarm, not the short unlock beep.
+    service._unlock_chime_until = time.monotonic() - 0.1
+    service._set_buzzer(False)
 
     async def exercise():
         sent = await capture_guidance(service)
@@ -923,6 +945,9 @@ def test_operator_wrong_lift_empty_slot_warns_and_blocks_until_restored(tmp_path
     assert payload["expected_slots"][1] == {"code": "P-02", "present": False}
     assert asyncio.run(service.handle_command(payload))["status"] == "acked"
     set_door(service, "pocket", "open")
+    # Finish the unlock acknowledgment before testing warning restoration.
+    service._unlock_chime_until = time.monotonic() - 0.1
+    service._set_buzzer(False)
 
     def press(slot, action):
         return asyncio.run(service.simulate_presence(SimulatedPresence(

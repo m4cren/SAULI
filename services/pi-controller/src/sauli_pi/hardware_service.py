@@ -255,9 +255,9 @@ class HardwareService:
         self._logged_presence_ids: deque[str] = deque(maxlen=256)
         self._logged_presence_set: set[str] = set()
         self._buzzer_started: float | None = None
-        # Short non-blocking acknowledgment after a verified reed-open edge.
+        # Short non-blocking acknowledgment after authorized solenoid activation.
         # An incident warning remains in control of the buzzer afterward.
-        self._door_open_chime_until: float | None = None
+        self._unlock_chime_until: float | None = None
         self._capture_light_deadline: float | None = None
         self._sample_seconds = float(settings.get("gpio_sample_seconds", 0.05))
         self._telemetry_seconds = float(settings.get("telemetry_interval_seconds", 0.5))
@@ -971,7 +971,7 @@ class HardwareService:
                   state="deactivated", reason=reason)
 
     def _abort_workflow(self, code: str) -> None:
-        self._door_open_chime_until = None
+        self._unlock_chime_until = None
         door = self.door_workflow.door
         if door:
             self._deactivate_workflow_solenoid(door, code)
@@ -1083,14 +1083,6 @@ class HardwareService:
                 self._door_state_dirty = True
             if previous is not None and state != previous and state in {"open", "closed"}:
                 self.event(f"{name}_door_{state}")
-                if (state == "open" and self._local_operation is not None
-                        and self._local_operation.get("door") == name
-                        and self._local_operation.get("phase") not in
-                            {"door_closed", "locally_completed", "synced", "fault"}):
-                    # Beep only on the actual reed transition during an
-                    # authorized workflow, never on boot or command receipt.
-                    self._door_open_chime_until = time.monotonic() + 0.65
-                    self._set_buzzer(bool(self._local_violations))
                 log_event("reed_transition", door=name, gpio=GPIOController.INPUTS[name],
                           previous=previous, current=state)
             self._last_door_states[name] = state
@@ -1181,6 +1173,11 @@ class HardwareService:
             log_event("command_accepted", command_id=command_id, door=door)
             self.door_workflow.pulsing()
             self.gpio.activate_solenoid(door)
+            # Acknowledge the *solenoid unlock*, immediately after successful
+            # activation. Waiting for a reed-open transition delays the beep
+            # and fails when the user has not yet opened the door.
+            self._unlock_chime_until = time.monotonic() + 0.65
+            self._set_buzzer(bool(self._local_violations))
             if self._local_operation is not None:
                 self._local_operation["phase"] = "unlocked"
             self._last_unlock["activated_at"] = datetime.now(UTC).isoformat()
@@ -1251,9 +1248,9 @@ class HardwareService:
                 self._changed()
             self.gpio.sample_inputs()
             self.record_door_changes()
-            if (self._door_open_chime_until is not None
-                    and time.monotonic() >= self._door_open_chime_until):
-                # End only the acknowledgment, not an active incident alarm.
+            if (self._unlock_chime_until is not None
+                    and time.monotonic() >= self._unlock_chime_until):
+                # End only the unlock acknowledgment, not an active incident alarm.
                 self._set_buzzer((self._backend_buzzer and not self.direct_mode)
                                  or bool(self._local_violations))
             door = self.door_workflow.door
@@ -1604,10 +1601,10 @@ class HardwareService:
         if not self.settings.get("enable_actuators", False) or not self.gpio.allow_outputs:
             return
         now = time.monotonic()
-        if (self._door_open_chime_until is not None
-                and now >= self._door_open_chime_until):
-            self._door_open_chime_until = None
-        requested = requested or self._door_open_chime_until is not None
+        if (self._unlock_chime_until is not None
+                and now >= self._unlock_chime_until):
+            self._unlock_chime_until = None
+        requested = requested or self._unlock_chime_until is not None
         maximum = float(self.settings.get("buzzer_max_seconds", 10))
         if requested and self._buzzer_started is None:
             self._buzzer_started = now
@@ -1706,7 +1703,7 @@ class HardwareService:
             LOG.exception("Hardware monitoring stopped")
         finally:
             self.ready = False
-            self._door_open_chime_until = None
+            self._unlock_chime_until = None
             self._set_buzzer(False)
             self._capture_light_off()
             await self._clear_guidance()
