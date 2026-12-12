@@ -47,9 +47,9 @@ def test_one_sample_or_subthreshold_reverse_noise_cannot_clear_warning():
     session = _session({"M-03"})
     _observe(session, "M-03", [-30, -30], first_seq=2)
     assert session.slots["M-03"].present is False
-    _observe(session, "M-03", [-26, -25, -22.5], first_seq=4)
+    _observe(session, "M-03", [-28, -27, -26.5], first_seq=4)
     assert session.slots["M-03"].present is False
-    # One spike beyond 8 g is insufficient, regardless of sample replay.
+    # One spike beyond 4 g is insufficient, regardless of sample replay.
     _observe(session, "M-03", [-20], first_seq=7)
     assert session.slots["M-03"].present is False
     session.observe(update(reading(), "M-03", -20, 7), "edge")

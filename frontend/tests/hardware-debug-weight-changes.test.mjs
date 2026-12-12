@@ -48,10 +48,10 @@ test("pocket tolerates changes below 4 g in both directions", () => {
   assert.equal(state.lastDirection, null);
 });
 
-test("medium tolerates changes below 8 g but confirms 8 g change", () => {
-  const start = sequence([[0, 1], [6, 2], [7.9, 3], [-7.9, 4]], undefined, "M-01");
+test("medium tolerates changes below 4 g but confirms 4 g change", () => {
+  const start = sequence([[0, 1], [3, 2], [3.9, 3], [-3.9, 4]], undefined, "M-01");
   assert.equal(start.lastDirection, null);
-  const increased = sequence([[8, 5], [8.2, 6]], start, "M-01");
+  const increased = sequence([[4, 5], [4.2, 6]], start, "M-01");
   assert.equal(increased.lastDirection, "increased");
   const decreased = sequence([[-0.1, 7], [-0.2, 8]], increased, "M-01");
   assert.equal(decreased.lastDirection, "decreased");

@@ -29,8 +29,7 @@ const slotCodes = [
   ...Array.from({ length: 8 }, (_, i) => `P-${String(i + 1).padStart(2, "0")}`),
   ...Array.from({ length: 4 }, (_, i) => `M-${String(i + 1).padStart(2, "0")}`),
 ];
-// Temporarily not wired. Production firmware still requires all 12 channels.
-const missingSensors = new Set(["M-02", "M-04"]);
+// Firmware reports disabled channels; do not hide healthy channels on other units.
 
 // Calibrated grams when available; otherwise display the ESP bench estimate.
 // The bench estimate is visualization-only and does not enable real workflows.
@@ -74,7 +73,7 @@ export default function HardwareDebugPanel() {
             unit.esp.connection === "online" && unit.esp.sensor_mode === "hx711";
           const prefix = `${index}:${unit.unit_name}:${unit.esp.boot_id ?? "unknown"}`;
           for (const slot of unit.esp.slots || []) {
-            if (missingSensors.has(slot.code)) continue;
+            if (slot.fault === "disabled") continue;
             const key = `${prefix}:${slot.code}`;
             const reading = active ? liveGrams(slot) : null;
             if (!reading) {
@@ -141,12 +140,12 @@ export default function HardwareDebugPanel() {
       </div>
       <div className={styles.grid}>
         {slotCodes.map((code) => {
-          const missing = missingSensors.has(code);
           const slot = unit?.esp.slots?.find((row) => row.code === code);
+          const missing = slot?.fault === "disabled";
           const reading = !missing && online && hx711 ? liveGrams(slot) : null;
           const ready = reading !== null;
           const direction = directions[`${prefix}:${code}`];
-          const state = missing ? "Not connected"
+          const state = missing ? "Temporarily disabled"
             : !online || !hx711 || !slot || !slot.ready || slot.fault ? "Unavailable"
             : !slot.tare_ready ? "Taring…"
             : !reading ? "No reading"

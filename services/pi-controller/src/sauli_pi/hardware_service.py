@@ -24,7 +24,7 @@ from sauli_pi.communication.backend_client import DeviceApiError, request_json
 from sauli_pi.communication.esp32_serial import EspLink
 from sauli_pi.config import Config, read_credential
 from sauli_pi.hardware.controller import GPIOController
-from sauli_pi.hx711_presence import HX711PresenceSession
+from sauli_pi.hx711_presence import BENCH_DISABLED_SLOTS, HX711PresenceSession
 from sauli_pi.workflows.door import DoorWorkflow
 
 LOG = logging.getLogger("sauli.hardware")
@@ -106,7 +106,7 @@ def load_hardware(path: Path) -> dict:
     # HX711 is opt-in firmware; no switch behavior is changed by these settings.
     for key, default, minimum, maximum in (
         ("hx711_pocket_change_threshold_g", 4.0, 3.0, 5.0),
-        ("hx711_medium_change_threshold_g", 8.0, 5.0, 10.0),
+        ("hx711_medium_change_threshold_g", 4.0, 3.0, 10.0),
         ("hx711_restore_threshold_g", 2.0, 0.1, 3.0),
     ):
         number = value.get(key, default)
@@ -126,7 +126,7 @@ def load_hardware(path: Path) -> dict:
     if (not isinstance(overrides, dict) or any(
             code not in PRESENCE_SLOTS or type(amount) not in (float, int)
             or not (3.0 <= amount <= 5.0 if code.startswith("P-")
-                    else 5.0 <= amount <= 10.0)
+                    else 3.0 <= amount <= 10.0)
             or amount <= value["hx711_restore_threshold_g"]
             for code, amount in overrides.items())):
         raise ValueError("Invalid hx711_slot_thresholds_g")
@@ -520,6 +520,13 @@ class HardwareService:
         if set(expected) != PRESENCE_SLOTS or any(type(value) is not bool
                                                    for value in expected.values()):
             raise ValueError("hardware_not_ready")
+        # Explicitly disabled slots are never authorized targets. An unexpected
+        # unavailable live sensor still does not gate an authorized door.
+        telemetry = self.esp.last_telemetry or {}
+        if HX711PresenceSession.is_partial_bench(telemetry) and (
+                assigned_slot in BENCH_DISABLED_SLOTS or
+                any(expected[code] for code in BENCH_DISABLED_SLOTS)):
+            raise ValueError("hardware_not_ready")
         # Door authorization is independent of the weight-sensor subsystem.
         # A signed, non-expired grant and the correct closed door are required,
         # but a boot-tared, uncalibrated or unplugged HX711 must not prevent an
@@ -601,7 +608,7 @@ class HardwareService:
             monitor = HX711PresenceSession(
                 operation["expected"], telemetry,
                 threshold_g=float(self.settings.get("hx711_pocket_change_threshold_g", 4.0)),
-                medium_threshold_g=float(self.settings.get("hx711_medium_change_threshold_g", 8.0)),
+                medium_threshold_g=float(self.settings.get("hx711_medium_change_threshold_g", 4.0)),
                 restore_g=float(self.settings.get("hx711_restore_threshold_g", 2.0)),
                 stable_samples=int(self.settings.get("hx711_stable_telemetry_samples", 2)),
                 slot_thresholds_g=self.settings.get("hx711_slot_thresholds_g", {}),
@@ -861,7 +868,7 @@ class HardwareService:
         monitor = self._hx_session if telemetry.get("sensor_mode") == "hx711" else None
         bench_missing = (monitor.unavailable_slots if monitor is not None
                          and monitor.only_disabled_slots_missing() else set())
-        # Only M-02/M-04 may be excluded during the explicitly masked bench
+        # Only the four allowlisted slots may be excluded during the masked bench
         # build. Never treat any other failed or missing sensor as empty.
         if monitor is not None and (monitor.invalid or
                 (monitor.unavailable_slots and not bench_missing)):
@@ -869,8 +876,8 @@ class HardwareService:
         present: dict[str, bool | None] = {}
         for code, reading in observed.items():
             if code in bench_missing:
-                if (code == operation["assigned_slot"] or
-                        reading.get("fault") != "disabled" or
+                if (code == operation["assigned_slot"] or operation["expected"][code]
+                        or reading.get("fault") != "disabled" or
                         reading.get("ready") is not False):
                     return None, "SENSOR_DATA_INCOMPLETE"
                 present[code] = None

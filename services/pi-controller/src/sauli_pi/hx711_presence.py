@@ -8,6 +8,9 @@ are approximate, not sensor-specific calibrated grams.
 from __future__ import annotations
 
 import math
+
+# Fixed allowlist for the reduced-capacity bench firmware.
+BENCH_DISABLED_SLOTS = frozenset({"P-06", "P-08", "M-02", "M-04"})
 from dataclasses import dataclass
 
 
@@ -30,7 +33,7 @@ class HX711PresenceSession:
     """Convert stable signed changes into the existing boolean presence contract."""
 
     def __init__(self, expected: dict[str, bool], telemetry: dict, *,
-                 threshold_g: float = 4.0, medium_threshold_g: float = 8.0,
+                 threshold_g: float = 4.0, medium_threshold_g: float = 4.0,
                  restore_g: float = 2.0,
                  stable_samples: int = 2, boot_id: str,
                  slot_thresholds_g: dict[str, float] | None = None,
@@ -56,7 +59,7 @@ class HX711PresenceSession:
         for code, present in expected.items():
             row = measurements[code]
             reading = self._reading(row)
-            if not self._healthy(row):
+            if not self._healthy(row) or (partial_bench and code in BENCH_DISABLED_SLOTS):
                 if partial_bench:
                     # Bench mode: a bad channel cannot silence all connected
                     # sensors. It remains unverified, never an item event.
@@ -76,7 +79,7 @@ class HX711PresenceSession:
             return False
         disabled = {row.get("code") for row in rows if isinstance(row, dict)
                     and row.get("fault") == "disabled"}
-        return disabled == {"M-02", "M-04"}
+        return disabled == BENCH_DISABLED_SLOTS
 
     @staticmethod
     def _reading(row: dict) -> float | None:
@@ -195,7 +198,7 @@ class HX711PresenceSession:
         recovered = []
         for code in sorted(self.unavailable_slots):
             row = rows.get(code, {})
-            if self._healthy(row):
+            if (not self.partial_bench or code not in BENCH_DISABLED_SLOTS) and self._healthy(row):
                 expected = self._expected_unavailable[code]
                 reading = float(self._reading(row))
                 self.slots[code] = SlotChange(
@@ -206,7 +209,7 @@ class HX711PresenceSession:
 
     def only_disabled_slots_missing(self) -> bool:
         """Bench finalization requires every live channel healthy."""
-        return (self.partial_bench and self.unavailable_slots == {"M-02", "M-04"}
+        return (self.partial_bench and self.unavailable_slots == BENCH_DISABLED_SLOTS
                 and not self.invalid)
 
     def overlay(self, telemetry: dict) -> dict:

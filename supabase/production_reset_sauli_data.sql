@@ -107,6 +107,7 @@ BEGIN
     DELETE FROM public.storage_slot_events;
 
     UPDATE public.storage_slots
+    -- Keep physically isolated maintenance slots unavailable across a reset.
     SET status = CASE WHEN status = 'out_of_service'
                       THEN 'out_of_service' ELSE 'available' END,
         current_found_item_id = NULL,

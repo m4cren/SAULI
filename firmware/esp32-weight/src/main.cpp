@@ -134,6 +134,14 @@ LightMode parseMode(const char *name) {
 void updateLights() {
   uint32_t now = millis();
   uint16_t mask = renderLightMask(lightModes, pocketDoor, mediumDoor, now);
+  // Sensor mask uses slot indices, not physical shift-register bit indices.
+  // Disabled positions must never display deposit/retrieval guidance.
+  if (!SWITCH_MODE) {
+    for (uint8_t i = 0; i < 12; ++i) {
+      if (!(HX711_ENABLED_MASK & (uint16_t(1) << i)))
+        mask &= ~(uint16_t(1) << lightBit(i));
+    }
+  }
   if (mask == lastLightMask) return;
   digitalWrite(LATCH_PIN, LOW);
   shiftOut(DATA_PIN, CLOCK_PIN, MSBFIRST, uint8_t(mask >> 8));

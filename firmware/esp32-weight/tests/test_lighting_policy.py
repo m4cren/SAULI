@@ -93,3 +93,12 @@ def test_running_esp_replies_to_repeatable_boot_identity_request():
     assert 'if (strcmp(type, "identify") == 0) { sendHello(); return; }' in source
     assert source.count("sendHello();") >= 2
     assert 'hello["boot_id"] = String(bootId, HEX);' in source
+
+
+def test_reduced_capacity_mask_and_disabled_lights():
+    import re
+    ini = (FIRMWARE.parents[1] / "platformio.ini").read_text()
+    mask = int(re.search(r"-DSAULI_HX711_ENABLED_MASK=(0x[0-9A-Fa-f]+)", ini).group(1), 16)
+    assert {i for i in range(12) if not mask & (1 << i)} == {5, 7, 9, 11}
+    assert mask.bit_count() == 8
+    assert "mask &= ~(uint16_t(1) << lightBit(i));" in FIRMWARE.read_text()

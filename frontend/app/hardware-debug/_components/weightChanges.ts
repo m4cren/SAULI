@@ -14,7 +14,7 @@ export type WeightObservation = {
 // Match the Pi’s category-wide HX711 detection thresholds (grams).
 // This read-only indication does not complete deposit/retrieval workflows.
 export const POCKET_CHANGE_THRESHOLD_G = 4;
-export const MEDIUM_CHANGE_THRESHOLD_G = 8;
+export const MEDIUM_CHANGE_THRESHOLD_G = 4;
 export function thresholdForSlot(code: string): number {
   return code.startsWith("P-") ? POCKET_CHANGE_THRESHOLD_G : MEDIUM_CHANGE_THRESHOLD_G;
 }

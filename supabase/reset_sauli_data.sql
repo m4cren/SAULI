@@ -111,7 +111,9 @@ update public.storage_slots set status = case when status = 'out_of_service'
 where id in (select id from sauli_reset_slots)
   and (current_found_item_id is not null or status in ('reserved','occupied')
     or reserved_at is not null or occupied_at is not null);
--- Preserve out-of-service maintenance flags and inactive legacy positions.
+-- Preserve out-of-service maintenance flags (including the reduced-capacity
+-- bench slots P-06/P-08/M-02/M-04) and inactive legacy positions. Never
+-- reopen physically isolated slots as a side effect of resetting records.
 delete from public.found_items where id in (select id from sauli_reset_items);
 
 -- Unit-specific resets retain shared claimant reports and search history.

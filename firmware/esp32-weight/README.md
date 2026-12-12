@@ -65,11 +65,9 @@ bench calibration and complete testing. An ordinary `pio run` or upload with
 no environment selection continues to use the original switch firmware.
 
 All enabled sensors must be connected and ready. **Temporary installation:
-M-02 and M-04 have no HX711 modules, so the bench build enables the other 10 channels
-(`SAULI_HX711_ENABLED_MASK=0x05FF`).** The normal HX711 production build
-continues to require all 12 sensors (`0x0FFF`). Do not try an authorized
-production workflow with M-04 missing: the Pi intentionally rejects unlock
-when any of the 12 sensors is not ready.
+P-06, P-08, M-02 and M-04 are disabled, so the bench build enables the other 8 channels
+(`SAULI_HX711_ENABLED_MASK=0x055F`).** The normal HX711 production build
+continues to require all 12 sensors (`0x0FFF`). Apply the eight-sensor migration and physically block the four disabled positions before a supervised workflow. Unexpected sensor failures cannot prove completion.
 
 For one-sensor bench bring-up, explicitly configure a one-channel
 mask on an isolated breadboard, not on the complete shared-clock PCB. Open USB CDC
@@ -98,8 +96,7 @@ unlock grant; these are *not* derived from zero grams. Before unlocking the
 door, it takes a new baseline for every calibrated, ready HX711 channel.
 Only during that workflow, positive changes in an initially empty slot
 indicate placement; negative changes in an initially occupied slot indicate
-removal. Consecutive fresh, stable telemetry readings are required. A return
-to the baseline restores the initial state. Existing warning, SOS lighting,
+removal. Consecutive fresh, stable telemetry readings are required. A stable reverse-direction change restores the initial state without requiring the original baseline. Existing warning, SOS lighting,
 buzzer, reed and completion checks remain on the Pi. If the ESP reboots during
 the workflow, the session invalidates instead of automatically retaring and
 calling the transaction successful. An idle reboot is supported.
@@ -108,7 +105,7 @@ Hardware config keys (Pi's `/etc/sauli/hardware.json`):
 
 ```json
 "hx711_pocket_change_threshold_g": 4.0,
-"hx711_medium_change_threshold_g": 8.0,
+"hx711_medium_change_threshold_g": 4.0,
 "hx711_restore_threshold_g": 2.0,
 "hx711_stable_telemetry_samples": 2,
 "hx711_slot_thresholds_g": {}
@@ -117,8 +114,8 @@ Hardware config keys (Pi's `/etc/sauli/hardware.json`):
 These are **initial testing defaults**, not proven thresholds for the actual
 platform. Measure the worst-case light-item signal and idle noise and tune
 per installation before real use. Pocket thresholds must remain within 3–5 g
-and medium thresholds within 5–10 g (including per-slot overrides).
-The read-only `/hardware-debug` display uses the same 4 g / 8 g
+and medium thresholds within 3–10 g (including per-slot overrides).
+The read-only `/hardware-debug` display uses the same 4 g / 4 g
 category thresholds; Pi workflow checks use the configured values.
 The legacy `hx711_change_threshold_g` single threshold is ignored by the Pi;
 use the separate pocket and medium keys above. These thresholds do not
@@ -127,13 +124,13 @@ Disable `sensor_simulation_enabled` for real sensor testing.
 
 `/hardware-debug` shows only the 12 compartment cards with signed grams
 relative to startup tare and simple increased/decreased weight indications.
-M-02 and M-04 are displayed as not connected. Direction indicators are
+P-06, P-08, M-02 and M-04 are displayed as temporarily disabled based on firmware telemetry. Direction indicators are
 read-only debugging hints after two fresh changes above the display threshold,
 not occupancy evidence. Sensor calibration with a known mass is still
 required before meaningful gram readings appear. The public page cannot tare
 sensors or command doors.
 
-**Known constraints:** A failed/missing sensor blocks real HX711 door unlock.
+**Known constraints:** An unexpected failed/missing sensor prevents verified completion, not authorized door opening.
 One HX711 supporting one leg only may produce unreliable readings for objects
 far from that leg. Sensor differences across positions and cross-compartment
 mechanical forces need physical tests. Warning response time depends on UART
