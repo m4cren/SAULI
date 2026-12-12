@@ -22,11 +22,12 @@ class SlotChange:
     candidate: str | None = None
     samples: int = 0
     delta: float = 0.0
-    # Reading at the most recent confirmed transition. While an item is
-    # lifted/placed in the wrong slot, this tracks the extreme measured load
-    # so returning it is an *opposite weight change*, not a demand to hit the
-    # original startup/workflow weight again.
+    # Stable resting reference for directional changes, never a peak load.
     change_reference: float = 0.0
+    # Relative empty level, when actually known during this session. A load
+    # that still exceeds it by the movement threshold has not been removed
+    # merely because additional hand pressure was released.
+    empty_reference: float | None = None
     last_reading: float = 0.0
     last_direction: str | None = None
     unexpected_direction: str | None = None
@@ -76,7 +77,8 @@ class HX711PresenceSession:
             present = expected[code] if expected is not None else None
             self.slots[code] = SlotChange(
                 float(reading), present, present, change_reference=float(reading),
-                last_reading=float(reading))
+                last_reading=float(reading),
+                empty_reference=float(reading) if present is False else None)
         if not self.slots:
             raise ValueError("hx711_no_usable_sensors")
 
@@ -128,6 +130,7 @@ class HX711PresenceSession:
             state.present = expected[code]
             state.baseline = value
             state.change_reference = value
+            state.empty_reference = value if not expected[code] else None
             state.last_reading = value
             state.candidate = None
             state.samples = 0
@@ -205,18 +208,41 @@ class HX711PresenceSession:
             active_direction = state.unexpected_direction
             if active_direction is None and displaced:
                 active_direction = "decreased" if state.expected else "increased"
-            if active_direction == "increased":
-                reference = max(reference, current)
-            elif active_direction == "decreased":
-                reference = min(reference, current)
-            state.change_reference = reference
             difference = current - reference
             limit = reverse_threshold if active and (
                 (active_direction == "increased" and difference < 0) or
                 (active_direction == "decreased" and difference > 0)) else threshold
             direction = ("increased" if difference >= limit else
                          "decreased" if difference <= -limit else None)
-            if direction is None:
+            # Once movement has been confirmed, more force in that direction
+            # is not a new occupancy event. Likewise, releasing pressure on
+            # a newly placed item is not removal while its relative load is
+            # still above the empty-level hysteresis band. Diagnostics uses
+            # this same rule without claiming absolute occupancy.
+            known_loaded = (state.present is True or
+                            (state.expected is None and state.last_direction == "increased"))
+            pressure_release = (
+                direction == "decreased" and known_loaded
+                and state.unexpected_direction is None
+                and state.empty_reference is not None
+                and current - state.empty_reference >= reverse_threshold)
+            same_direction = direction is not None and direction == active_direction
+            if pressure_release or same_direction:
+                state.candidate = None
+                state.samples = 0
+                # Settle to the actual resting reading, not the largest or
+                # smallest reading reached while a hand is on the platform.
+                if abs(current - state.last_reading) <= 0.5:
+                    state.settled_samples += 1
+                    if state.settled_samples >= self.stable_samples:
+                        state.change_reference = current
+                        if state.present is False and state.unexpected_direction is None:
+                            state.empty_reference = current
+                        state.settled_samples = 0
+                else:
+                    # This is the first sample of a new resting plateau.
+                    state.settled_samples = 1
+            elif direction is None:
                 state.candidate = None
                 state.samples = 0
                 # A resting baseline follows only tiny consecutive steps near
@@ -228,6 +254,8 @@ class HX711PresenceSession:
                     if state.settled_samples >= 2:
                         state.baseline = current
                         state.change_reference = current
+                        if state.present is False and state.unexpected_direction is None:
+                            state.empty_reference = current
                 else:
                     state.settled_samples = 0
             else:
@@ -243,6 +271,12 @@ class HX711PresenceSession:
                         if state.unexpected_direction is not None:
                             if direction != state.unexpected_direction:
                                 state.unexpected_direction = None
+                                # A return can also be a real placement after
+                                # an erroneous downward load on an empty slot.
+                                if (not state.present and direction == "increased"
+                                        and state.empty_reference is not None
+                                        and current - state.empty_reference >= threshold):
+                                    state.present = True
                         elif state.present == state.expected:
                             if (direction == "increased") == (not state.expected):
                                 state.present = not state.expected
@@ -250,6 +284,12 @@ class HX711PresenceSession:
                                 state.unexpected_direction = direction
                         elif (direction == "increased") == state.expected:
                             state.present = state.expected
+                        if state.present is False and state.unexpected_direction is None:
+                            state.empty_reference = current
+                    elif direction == "decreased":
+                        state.empty_reference = current
+                    elif state.empty_reference is None:
+                        state.empty_reference = reference
                     state.change_reference = current
                     state.candidate = None
                     state.samples = 0
@@ -280,7 +320,8 @@ class HX711PresenceSession:
                 reading = float(self._reading(row))
                 self.slots[code] = SlotChange(
                     reading, expected, expected, change_reference=reading,
-                    last_reading=reading)
+                    last_reading=reading,
+                    empty_reference=reading if expected is False else None)
                 recovered.append(code)
         self.unavailable_slots.difference_update(recovered)
         return recovered

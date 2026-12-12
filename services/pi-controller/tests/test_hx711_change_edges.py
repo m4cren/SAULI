@@ -32,7 +32,7 @@ def test_wrong_medium_lift_then_return_detects_reverse_change_without_original_w
     assert session.slots["M-03"].delta == -13.1
 
 
-def test_continued_lift_tracks_lowest_reading_before_return():
+def test_continued_lift_adopts_stable_lower_reference_before_return():
     session = _session({"M-03"})
     _observe(session, "M-03", [-9, -9.2, -25, -25.5], first_seq=2)
     assert session.slots["M-03"].present is False
@@ -68,13 +68,17 @@ def test_new_edge_reference_allows_second_lift_after_return():
     assert session.slots["M-03"].present is False
 
 
-def test_wrong_pocket_placement_clears_after_reverse_decrease_not_zero():
+def test_wrong_pocket_placement_survives_pressure_release_then_clears_on_removal():
     session = _session(set())
     _observe(session, "P-03", [25, 25.2], first_seq=2)
     assert session.slots["P-03"].present is True
     _observe(session, "P-03", [19.5, 19.2], first_seq=4)
+    assert session.slots["P-03"].present is True
+    assert session.slots["P-03"].last_direction == "increased"
+    # A real removal need not return to exactly zero.
+    _observe(session, "P-03", [1.5, 1.2], first_seq=6)
     assert session.slots["P-03"].present is False
-    assert abs(session.slots["P-03"].delta) > session.restore_g
+    assert session.slots["P-03"].last_direction == "decreased"
 
 
 def test_pi_wrong_item_return_clears_warning_and_buzzer_after_single_return(tmp_path):
@@ -116,3 +120,117 @@ def test_pi_wrong_item_return_clears_warning_and_buzzer_after_single_return(tmp_
         assert service._local_present["M-03"] is True
 
     asyncio.run(exercise())
+
+
+def test_pressure_release_keeps_p05_occupied_and_return_rearms_it():
+    session = _session(set())
+    _observe(session, "P-05", [25, 25, 30, 30, 13.8, 13.8])
+    slot = session.slots["P-05"]
+    assert slot.present is True
+    assert slot.change_reference == 13.8
+    assert slot.last_direction == "increased"
+    _observe(session, "P-05", [0.3, 0.3], first_seq=8)
+    assert slot.present is False
+    assert slot.last_direction == "decreased"
+    # Return with a different resting weight; no exact-weight match.
+    _observe(session, "P-05", [10.0, 10.1], first_seq=10)
+    assert slot.present is True
+    assert slot.last_direction == "increased"
+    assert slot.unexpected_direction is None
+
+
+def test_pressure_release_uses_relative_nonzero_tare():
+    session = HX711PresenceSession({c: False for c in CODES},
+                                   reading(-4.9), boot_id="edge")
+    initial = reading(-4.9)
+    for seq, weight in enumerate([20.1, 20.1, -0.7, -0.7], 2):
+        session.observe(update(initial, "P-05", weight, seq), "edge")
+    slot = session.slots["P-05"]
+    assert slot.present is True  # +4.2 g, even though the raw reading is negative.
+    for seq in (6, 7):
+        session.observe(update(initial, "P-05", -4.8, seq), "edge")
+    assert slot.present is False
+    for seq in (8, 9):
+        session.observe(update(initial, "P-05", 0.0, seq), "edge")
+    assert slot.present is True
+    assert all(not state.present for code, state in session.slots.items() if code != "P-05")
+
+
+def test_empty_slot_downward_excursion_then_real_placement_updates_occupancy():
+    session = _session(set())
+    _observe(session, "P-05", [-5, -5])
+    slot = session.slots["P-05"]
+    assert slot.present is False
+    assert slot.unexpected_direction == "decreased"
+    _observe(session, "P-05", [13.8, 13.8], first_seq=4)
+    assert slot.present is True
+    assert slot.unexpected_direction is None
+
+
+def test_idle_debug_pressure_release_keeps_increased_status():
+    session = HX711PresenceSession(None, reading(), boot_id="edge")
+    _observe(session, "P-05", [25, 25, 13.8, 13.8])
+    slot = session.slots["P-05"]
+    assert slot.present is None  # diagnostics does not invent occupancy
+    assert slot.last_direction == "increased"
+    _observe(session, "P-05", [0.3, 0.3], first_seq=6)
+    assert slot.last_direction == "decreased"
+
+
+def test_pi_p05_pressure_release_no_warning_and_real_lift_return(tmp_path):
+    from test_direct_commands import make_service, command, set_door
+
+    async def exercise():
+        service, settings = make_service(tmp_path, str(uuid4()))
+
+        async def noop(_message):
+            return None
+
+        service.esp.send = noop
+        payload = command(settings["device_id"], "pocket", "deposit")
+        payload["assigned_slot"] = "P-05"
+        t = reading()
+        service.esp.boot_id = "edge"
+        service.esp.last_telemetry = t
+        service._start_local_operation(payload, {"workflow_id": str(uuid4())})
+        service.door_workflow.start(payload["id"], "pocket", "closed")
+        service.door_workflow.pulsing()
+        service.door_workflow.unlock_activated()
+        set_door(service, "pocket", "open")
+        for seq, weight in enumerate([25, 25, 13.8, 13.8], 2):
+            await service._observe_local_telemetry(update(t, "P-05", weight, seq))
+        assert service._local_present["P-05"] is True
+        assert service._local_violations == {}
+        assert service._local_provisional
+        for seq in (6, 7):
+            await service._observe_local_telemetry(update(t, "P-05", 0.3, seq))
+        assert service._local_violations == {"P-05": "wrong_removal"}
+        for seq in (8, 9):
+            await service._observe_local_telemetry(update(t, "P-05", 10.0, seq))
+        assert service._local_violations == {}
+        assert service._local_present["P-05"] is True
+        assert not service.gpio.outputs["buzzer"]
+        set_door(service, "pocket", "closed")
+        for seq in range(10, 16):
+            frame = update(t, "P-05", 10.0, seq)
+            await service._observe_local_telemetry(frame)
+        evidence, error = service._local_completion_evidence(frame)
+        assert error is None
+        assert evidence["observed_slots"]["P-05"] is True
+
+    asyncio.run(exercise())
+
+
+def test_pressure_without_item_cannot_remain_verified_after_release():
+    session = _session(set())
+    _observe(session, "P-05", [25, 25, 0.3, 0.3])
+    assert session.slots["P-05"].present is False
+
+
+def test_pressure_release_with_lightweight_four_gram_item():
+    session = _session(set())
+    _observe(session, "P-05", [25, 25, 4, 4, 18, 18, 4, 4])
+    assert session.slots["P-05"].present is True
+    assert session.slots["P-05"].last_direction == "increased"
+    _observe(session, "P-05", [0.1, 0.1], first_seq=10)
+    assert session.slots["P-05"].present is False
