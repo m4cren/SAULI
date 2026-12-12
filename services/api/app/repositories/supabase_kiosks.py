@@ -416,8 +416,7 @@ class SupabaseKioskRepository:
                 409,
             )
         return {"command_id": response["id"], "status": "acked",
-                "code": response.get("code", "unlock_held"),
-                "unlock_grant": grant}
+                "code": response.get("code", "unlock_held")}
 
     async def hardware_workflow_event(self, device: dict, snapshot: dict,
                                       presence: dict | None) -> dict:

@@ -12,7 +12,7 @@ from starlette.datastructures import UploadFile as StarletteUploadFile
 from app.core.errors import ServiceError
 from app.auth.kiosk import get_kiosk_session
 from app.schemas.found_items import (AnalysisResponse, ConfirmedItemResponse, FoundItemDetailsResponse, SimulatePlacementRequest,
-                                      ReconcileRequest, UnlockRequest, normalize_location_notes, strict_analysis_json)
+                                      ReconcileRequest, normalize_location_notes, strict_analysis_json)
 from app.services.analysis import analyze, reconcile, safe_analysis
 from app.services.found_items import confirm_item, public_details
 from app.services.images import read_upload
@@ -29,16 +29,16 @@ async def dispatch_placement(request: Request, kiosk: dict, result: ConfirmedIte
         delivered = await request.app.state.kiosks.enqueue_workflow_unlock(
             kiosk, item_id=str(result.item_id), authorization=result.authorization)
         return result.model_copy(update={"unlock_status": "queued" if delivered["status"] in
-            {"acked", "pending", "claimed"} else "unavailable", "unlock_grant": None})
+            {"acked", "pending", "claimed"} else "unavailable"})
     except ServiceError as exc:
         log.warning("Placement unlock rejected: %s", exc.code,
                     extra={"item_id": str(result.item_id)})
         return result.model_copy(update={"unlock_status": "unavailable",
-                                         "unlock_error_code": exc.code, "unlock_grant": None})
+                                         "unlock_error_code": exc.code})
     except Exception:
         log.exception("Placement unlock transport failed")
         return result.model_copy(update={"unlock_status": "unavailable",
-                                         "unlock_error_code": "HARDWARE_UNAVAILABLE", "unlock_grant": None})
+                                         "unlock_error_code": "HARDWARE_UNAVAILABLE"})
 
 
 def location_notes(location: str, notes: str | None) -> tuple[str, str | None]:
@@ -116,12 +116,10 @@ async def confirm_and_store(request: Request, kiosk: Kiosk, front_image: UploadF
 
 
 @router.post("/{item_id}/request-unlock")
-async def retry_placement_unlock(request: Request, item_id: UUID, kiosk: Kiosk,
-                                 payload: UnlockRequest | None = None):
+async def retry_placement_unlock(request: Request, item_id: UUID, kiosk: Kiosk):
     result = await request.app.state.kiosks.enqueue_workflow_unlock(
-        kiosk, item_id=str(item_id),
-        grant=payload.unlock_grant if payload else None)
-    return {"status": result["status"], "unlock_grant": result.get("unlock_grant")}
+        kiosk, item_id=str(item_id))
+    return {"status": result["status"]}
 
 
 @router.post("/{item_id}/simulate-placement", response_model=ConfirmedItemResponse)

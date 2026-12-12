@@ -15,6 +15,7 @@ from fastapi.testclient import TestClient
 from sauli_pi.config import Config
 from sauli_pi.hardware.controller import GPIOController
 from sauli_pi.hardware_service import HardwareService, create_app
+import sauli_pi.hardware_service as hardware_service_module
 
 
 TOKEN = "direct-test-token-with-at-least-32-characters"
@@ -66,11 +67,9 @@ def make_service(tmp_path, device_id: str, *, mismatch: bool = False):
 
 
 def command(device_id: str, door: str, operation: str = "deposit") -> dict:
-    expires = int((datetime.now(UTC) + timedelta(seconds=60)).timestamp())
     result = {
         "id": str(uuid4()), "device_id": device_id,
         "action": f"pulse_{door}",
-        "expires_at": datetime.fromtimestamp(expires, UTC).isoformat(),
         "transport": "direct",
         "assigned_slot": "P-01" if door == "pocket" else "M-01",
         "expected_slots": [
@@ -89,7 +88,6 @@ def command(device_id: str, door: str, operation: str = "deposit") -> dict:
         "operation": operation, "door": door,
         "slot": result["assigned_slot"],
         "expected_slots": result["expected_slots"],
-        "iat": int(datetime.now(UTC).timestamp()), "exp": expires,
     }
     encoded = base64.urlsafe_b64encode(json.dumps(
         claims, sort_keys=True, separators=(",", ":")).encode()).rstrip(b"=").decode()
@@ -168,6 +166,62 @@ def test_authorized_direct_unlock_holds_exact_gpio_once(tmp_path, door, pin):
     other = "medium" if door == "pocket" else "pocket"
     assert service.gpio.outputs[f"{other}_solenoid"] is False
     assert service._last_unlock["deactivated_at"] is None
+
+
+@pytest.mark.parametrize("door,pin", [("pocket", 27), ("medium", 23)])
+@pytest.mark.parametrize("operation", ["deposit", "retrieval"])
+@pytest.mark.parametrize("pi_clock_days", [-365, 365])
+def test_direct_unlock_activates_with_pi_clock_far_from_api_clock(
+    tmp_path, monkeypatch, door, pin, operation, pi_clock_days,
+):
+    device_id = str(uuid4())
+    service, _settings = make_service(tmp_path, device_id)
+    payload = command(device_id, door, operation)
+    assert "expires_at" not in payload
+    encoded = payload["grant"].split(".", 1)[0]
+    claims = json.loads(base64.urlsafe_b64decode(encoded + "=" * (-len(encoded) % 4)))
+    assert "iat" not in claims and "exp" not in claims
+
+    class SkewedPiClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime.now(tz) + timedelta(days=pi_clock_days)
+
+    monkeypatch.setattr(hardware_service_module, "datetime", SkewedPiClock)
+    result = asyncio.run(service.execute_direct_command(payload))
+    assert result["status"] == "acked"
+    assert GPIOController.OUTPUTS[f"{door}_solenoid"] == pin
+    assert service.gpio.outputs[f"{door}_solenoid"] is True
+
+
+def test_direct_replay_store_keeps_old_ids_beyond_previous_limit(tmp_path):
+    device_id = str(uuid4())
+    payload = command(device_id, "pocket")
+    old_result = {"id": payload["id"], "status": "acked", "code": "unlock_held"}
+    results = {payload["id"]: old_result}
+    results.update({str(uuid4()): {"id": "placeholder"} for _ in range(300)})
+    results = {key: {**value, "id": key} for key, value in results.items()}
+    (tmp_path / "replay.json").write_text(json.dumps(results), encoding="utf-8")
+    service, _settings = make_service(tmp_path, device_id)
+    assert asyncio.run(service.execute_direct_command(payload)) == old_result
+    assert service.gpio.outputs["pocket_solenoid"] is False
+
+
+def test_corrupt_direct_replay_history_prevents_startup(tmp_path):
+    (tmp_path / "replay.json").write_text("{", encoding="utf-8")
+    with pytest.raises(RuntimeError, match="Cannot safely load direct-command replay file"):
+        make_service(tmp_path, str(uuid4()))
+
+
+@pytest.mark.parametrize("door", ["pocket", "medium"])
+def test_pi_ignores_legacy_expired_fields_on_signed_unlock(tmp_path, door):
+    device_id = str(uuid4())
+    service, _settings = make_service(tmp_path, device_id)
+    payload = command(device_id, door)
+    payload = rewrite_grant(payload, iat=4_000_000_000, exp=1)
+    payload["expires_at"] = "2000-01-01T00:00:00+00:00"
+    assert asyncio.run(service.execute_direct_command(payload))["status"] == "acked"
+    assert service.gpio.outputs[f"{door}_solenoid"] is True
 
 
 def test_authorized_solenoid_unlock_beeps_immediately_not_on_reed_open(tmp_path):
@@ -277,7 +331,6 @@ def test_missing_monitoring_baseline_does_not_veto_gpio(tmp_path):
     "mutation,expected_code",
     [
         ("invalid_signature", "invalid_unlock_grant"),
-        ("expired", "unlock_grant_expired"),
         ("wrong_device", "unlock_grant_claim_mismatch"),
         ("wrong_door", "unlock_grant_claim_mismatch"),
     ],
@@ -289,8 +342,6 @@ def test_pi_rejects_invalid_unlock_grants_without_gpio(tmp_path, mutation, expec
     if mutation == "invalid_signature":
         payload["grant"] = payload["grant"][:-1] + (
             "A" if payload["grant"][-1] != "A" else "B")
-    elif mutation == "expired":
-        payload = rewrite_grant(payload, exp=int(datetime.now(UTC).timestamp()) - 1)
     elif mutation == "wrong_device":
         payload = rewrite_grant(payload, device_id=str(uuid4()))
     else:

@@ -6,7 +6,7 @@ Date: 12 December 2026. This report describes changes in the repository. No migr
 
 Deposit now uses one Supabase RPC to reserve the item and authorize the matching door in the same database transaction. Retrieval uses one RPC to validate the QR and authorize the matching door. FastAPI signs and sends the existing authenticated direct command to the Pi before responding to the kiosk. The kiosk no longer makes a second HTTP request for the first unlock. An authorization failure rolls back the new reservation or QR validation; a later hardware transport failure leaves the committed item/session recoverable through the guarded retry endpoint.
 
-The Pi validates command identity, signature, expiry, selected slot and bank, closed reed, real/verified outputs, replay ID, and solenoid mutual exclusion. It activates BCM27 for a pocket slot or BCM23 for a medium slot and starts the buzzer chime. Sensor monitoring is initialized after GPIO activation. Missing ESP32 telemetry, unavailable HX711, incomplete monitoring baseline, and unrelated compartment occupancy do not veto actuation. An incomplete baseline cannot produce local completion evidence. Existing directional movement, wrong-item warnings, restoration, LEDs, local completion queue, and safe hold timeout remain.
+The Pi validates command identity, signature, selected slot and bank, closed reed, real/verified outputs, replay ID, and solenoid mutual exclusion. It does not use `iat`, `exp`, or `expires_at` for direct door commands, so Windows and Pi clocks need not match. It activates BCM27 for a pocket slot or BCM23 for a medium slot and starts the buzzer chime. Sensor monitoring is initialized after GPIO activation. Missing ESP32 telemetry, unavailable HX711, incomplete monitoring baseline, and unrelated compartment occupancy do not veto actuation. An incomplete baseline cannot produce local completion evidence. Existing directional movement, wrong-item warnings, restoration, LEDs, local completion queue, and safe hold timeout remain.
 
 ## Modified files
 
@@ -27,14 +27,14 @@ The Pi validates command identity, signature, expiry, selected slot and bank, cl
 
 **Retrieval:** kiosk QR validation → FastAPI authenticates kiosk → `sauli_validate_and_authorize_retrieval` atomically validates QR and creates authorization → FastAPI signs and dispatches → Pi activates selected solenoid → kiosk polls movement, closure, and finalization. QR authorization failures roll back validation, so the QR is not consumed by a failed authorization attempt.
 
-The ordinary path has **no second browser unlock POST**, **no Supabase RPC after the combined reservation/validation and authorization RPC**, and **no Pi `/v1/state` preflight**. The database RPC still performs legitimate device/unit/assignment checks and constructs an expected-state snapshot for later monitoring. The former requirement that exactly 12 active slot records exist was removed from pre-unlock authorization. Pi actuation no longer validates the 12-row occupancy baseline or any ESP32/HX711 live state. The four disabled codes remain prohibited as unlock targets; slot assignment still excludes their `out_of_service` records. The existing private bearer plus signed, short-lived grant remains the authorization system.
+The ordinary path has **no second browser unlock POST**, **no Supabase RPC after the combined reservation/validation and authorization RPC**, and **no Pi `/v1/state` preflight**. The database RPC still performs legitimate device/unit/assignment checks and constructs an expected-state snapshot for later monitoring. The former requirement that exactly 12 active slot records exist was removed from pre-unlock authorization. Pi actuation no longer validates the 12-row occupancy baseline or any ESP32/HX711 live state. The four disabled codes remain prohibited as unlock targets; slot assignment still excludes their `out_of_service` records. The existing private bearer and signed command remain; FastAPI alone creates and dispatches the grant, and no grant is returned to or accepted from the browser.
 
 **Guarded retry:** the existing `request-unlock` endpoints remain for an acknowledged pre-activation rejection. They re-authorize through Supabase and use narrow existing recovery functions if a prior transaction is in review. A previously consumed/uncertain command ID is not blindly pulsed again. Proven old HX711 pre-activation rejections can use the existing `sauli_recover_direct_preactivation_hx711` function; real or uncertain physical access still requires supervised review. The new migration expands definitive no-activation result codes that clear a command ID, while ambiguous hardware/replay failures continue to require review.
 
 ## Remaining conditions that prevent GPIO activation
 
 - Missing/invalid kiosk session, inactive or nonprimary device/unit, invalid item assignment or retrieval session, busy transaction owned by another workflow, active hardware incident, or review state that cannot be safely recovered.
-- Missing private Pi endpoint, failed private bearer authentication, invalid/expired/replayed grant, uncertain previous delivery, Pi not ready or in simulation mode.
+- Missing private Pi endpoint, failed private bearer authentication, invalid/replayed grant, uncertain previous delivery, Pi not ready or in simulation mode.
 - Disabled actuator or unverified output polarity, forbidden test channel, assigned disabled slot, wrong door bank, selected reed open/unknown, concurrent solenoid or door workflow, unwritable replay reservation, or GPIO failure.
 - An already activated command may still yield a later failure. Inspect the Pi's `last_unlock.activated_at` and the command ID before any retry. Do not infer “no physical access” from a 409 alone.
 
@@ -52,26 +52,27 @@ Apply `202612120003_sauli_atomic_unlock_dispatch.sql` **before deploying the new
 
 | Check | Result |
 |---|---|
-| Python API and Pi tests: `pytest api/tests pi-controller/tests -q --import-mode=importlib` with service paths on `PYTHONPATH` | **281 passed**, 61 warnings (mainly dependency deprecations) |
-| Pi direct-command tests after final monitoring guard | **55 passed** |
+| Python API and Pi tests: `pytest api/tests pi-controller/tests -q --import-mode=importlib` with service paths on `PYTHONPATH` | **295 passed**, 61 warnings (mainly dependency deprecations) |
 | Frontend full Node test command from `frontend/package.json` | **58 passed** |
 | Focused kiosk tests after final wording changes | **25 passed** |
 | TypeScript `tsc --noEmit` | Passed |
 | `git diff --check` | Passed; only Git line-ending notices |
 
-New regression coverage asserts atomic authorization can dispatch without another Supabase RPC or Pi state read and that an incomplete monitoring baseline still allows a signed Pi command to activate GPIO. Existing tests cover both banks, deposit/retrieval, offline/missing/stale/faulted/HX711 telemetry, disabled targets, signed grant rejection, replay behavior, wrong movement/restoration, closure, and persistence paths. These are simulated GPIO tests. No live SQL execution or physical solenoid test was performed.
+New regression coverage asserts atomic authorization can dispatch without another Supabase RPC or Pi state read, an incomplete monitoring baseline still allows a signed Pi command to activate GPIO, and direct door activation succeeds with the Pi clock one year behind or ahead for both banks and both workflows. Existing tests cover offline/missing/stale/faulted/HX711 telemetry, disabled targets, signed grant rejection, replay behavior, wrong movement/restoration, closure, and persistence paths. These are simulated GPIO tests. No live SQL execution or physical solenoid test was performed.
+
+The Pi replay file now retains every direct command ID instead of evicting entries after 256 commands. If an existing replay file is corrupt or unreadable, the hardware service fails startup. Keep the replay file at its configured persistent path across deployments and do not clear it: a deleted history cannot prove that an old signed command was already used. Monitor its storage use as command volume grows.
 
 ## Exact deployment commands
 
-**Sequence:** take the cabinet out of public service and physically verify both doors/slots; review and apply the migration; deploy/restart Windows FastAPI; deploy/restart Pi hardware service; build/deploy frontend; perform supervised physical acceptance tests. Preserve private configuration and credentials. The commands below do not copy example configs or print tokens.
+**Sequence:** take the cabinet out of public service and physically verify both doors/slots; review and apply the migration; deploy/restart the Pi hardware service first, because it accepts both old and new signed commands; deploy/restart Windows FastAPI; build/deploy frontend; perform supervised physical acceptance tests. Preserve private configuration and credentials. The commands below do not copy example configs or print tokens.
 
 ### Supabase migration from the Windows repository root
 
 ```powershell
 Set-Location 'C:\Users\renre\webDev\sauli'
 supabase migration list
-supabase db push --dry-run
-supabase db push
+supabase db push --dry-run --remote
+supabase db push --remote
 ```
 
 Use the linked production project only after confirming its identity and migration history. If `supabase` CLI is unavailable or history was maintained manually, apply only unapplied SQL files in order via Supabase SQL Editor. Do not run `supabase db reset --linked` or either SAULI reset script. Verify `202612120003` appears in migration history before starting the new API.

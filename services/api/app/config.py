@@ -75,7 +75,6 @@ class Settings(BaseSettings):
         default_factory=dict, repr=False
     )
     hardware_direct_timeout_seconds: float = Field(default=4, gt=0, le=15)
-    hardware_unlock_grant_ttl_seconds: int = Field(default=90, ge=15, le=300)
     # Opt-in sensor simulation for supervised registered-kiosk testing only.
     hardware_sensor_simulation_enabled: bool = False
 

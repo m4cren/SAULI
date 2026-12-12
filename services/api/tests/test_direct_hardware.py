@@ -1,6 +1,9 @@
 """Focused checks for the database-free direct hardware command path."""
 
 import asyncio
+import hashlib
+import hmac
+import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from uuid import uuid4
@@ -95,7 +98,7 @@ def test_direct_unlock_uses_authorization_rpc_and_never_command_queue(action):
     result = asyncio.run(repository.enqueue_workflow_unlock(
         {"id": device_id, "unit_id": unit_id}, item_id=str(uuid4())))
     assert result == {"command_id": command_id, "status": "acked",
-                      "code": "pulse_completed", "unlock_grant": issued_grant}
+                      "code": "pulse_completed"}
     assert [name for name, _ in calls] == ["sauli_authorize_workflow_unlock"]
 
 
@@ -164,7 +167,7 @@ def test_previously_authorized_grant_unlocks_without_supabase_round_trip():
         {"id": device_id, "unit_id": unit_id}, item_id=workflow_id,
         grant=issued_grant))
     assert result == {"command_id": command_id, "status": "acked",
-                      "code": "unlock_held", "unlock_grant": issued_grant}
+                      "code": "unlock_held"}
 
 
 def test_atomic_reservation_authorization_dispatches_without_another_rpc_or_state_read():
@@ -400,17 +403,11 @@ def test_unlock_grant_rejects_invalid_wrong_device_wrong_door_and_replay(monkeyp
                 device, invalid_door, workflow_id=workflow_id, operation="deposit")
         assert door_error.value.code == "INVALID_UNLOCK_GRANT"
 
-        gateway.verify_unlock_grant(
-            device, grant, workflow_id=workflow_id, operation="deposit", consume=True)
-        with pytest.raises(ServiceError) as replay:
-            gateway.verify_unlock_grant(
-                device, grant, workflow_id=workflow_id, operation="deposit", consume=True)
-        assert replay.value.code == "UNLOCK_GRANT_REPLAYED"
     finally:
         asyncio.run(gateway.close())
 
 
-def test_unlock_grant_rejects_expiry_and_wrong_workflow(monkeypatch):
+def test_unlock_grant_has_no_clock_claims_and_rejects_wrong_workflow():
     gateway, device, workflow_id, authorization = _gateway_fixture()
     grant = gateway.issue_unlock_grant(
         device, authorization, workflow_id=workflow_id, operation="deposit")
@@ -420,14 +417,53 @@ def test_unlock_grant_rejects_expiry_and_wrong_workflow(monkeypatch):
                 device, grant, workflow_id=str(uuid4()), operation="deposit")
         assert workflow_error.value.code == "UNLOCK_GRANT_WORKFLOW_MISMATCH"
 
-        import app.integrations.direct_hardware as direct_hardware_module
-        monkeypatch.setattr(
-            direct_hardware_module.time, "time",
-            lambda: datetime.now(UTC).timestamp() + 301)
-        with pytest.raises(ServiceError) as expired:
-            gateway.verify_unlock_grant(
-                device, grant, workflow_id=workflow_id, operation="deposit")
-        assert expired.value.code == "UNLOCK_GRANT_EXPIRED"
+        claims = gateway.verify_unlock_grant(
+            device, grant, workflow_id=workflow_id, operation="deposit")
+        assert "iat" not in claims and "exp" not in claims
+    finally:
+        asyncio.run(gateway.close())
+
+
+@pytest.mark.parametrize("operation", ["deposit", "retrieval"])
+def test_direct_command_dispatch_has_no_expiration_field(operation):
+    gateway, device, workflow_id, authorization = _gateway_fixture()
+    grant = gateway.issue_unlock_grant(
+        device, authorization, workflow_id=workflow_id, operation=operation)
+    sent = []
+
+    async def command(_device_id, payload):
+        sent.append(payload)
+        return {"id": payload["id"], "status": "acked", "code": "unlock_held"}
+
+    gateway.command = command
+    try:
+        result = asyncio.run(gateway.command_from_grant(
+            device, grant, workflow_id=workflow_id, operation=operation))
+        assert result["status"] == "acked"
+        assert len(sent) == 1
+        assert "expires_at" not in sent[0]
+        assert sent[0]["grant"] == grant
+    finally:
+        asyncio.run(gateway.close())
+
+
+def test_fastapi_accepts_signed_legacy_clock_claims_without_expiry():
+    gateway, device, workflow_id, authorization = _gateway_fixture()
+    grant = gateway.issue_unlock_grant(
+        device, authorization, workflow_id=workflow_id, operation="deposit")
+    claims = gateway.verify_unlock_grant(
+        device, grant, workflow_id=workflow_id, operation="deposit")
+    claims.update(iat=4_000_000_000, exp=1)
+    payload = gateway._encode(json.dumps(
+        claims, sort_keys=True, separators=(",", ":")).encode())
+    token = gateway._endpoint(device["id"]).token
+    signature = gateway._encode(hmac.new(
+        token.encode(), payload.encode(), hashlib.sha256).digest())
+    try:
+        verified = gateway.verify_unlock_grant(
+            device, f"{payload}.{signature}",
+            workflow_id=workflow_id, operation="deposit")
+        assert verified["jti"] == authorization["command_id"]
     finally:
         asyncio.run(gateway.close())
 

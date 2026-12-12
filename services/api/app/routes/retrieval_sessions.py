@@ -10,7 +10,6 @@ from app.auth.dependencies import get_admin_user, get_current_user
 from app.auth.kiosk import get_kiosk_session
 from app.core.errors import ServiceError
 from app.schemas.auth import UserResponse
-from app.schemas.found_items import UnlockRequest
 from app.schemas.retrieval_sessions import (
     CreateRetrievalRequest,
     IssuedRetrievalResponse,
@@ -66,15 +65,15 @@ async def validate_qr(request: Request, payload: ValidateQrRequest,
         delivered = await request.app.state.kiosks.enqueue_workflow_unlock(
             kiosk, session_id=str(result["id"]), authorization=authorization)
         return {**result, "unlock_status": "queued" if delivered["status"] in
-                {"acked", "pending", "claimed"} else "unavailable", "unlock_grant": None}
+                {"acked", "pending", "claimed"} else "unavailable"}
     except ServiceError as exc:
         log.warning("Retrieval unlock rejected: %s", exc.code,
                     extra={"session_id": str(result["id"])})
-        return {**result, "unlock_status": "unavailable", "unlock_grant": None,
+        return {**result, "unlock_status": "unavailable",
                 "unlock_error_code": exc.code}
     except Exception:
         log.exception("Retrieval unlock transport failed")
-        return {**result, "unlock_status": "unavailable", "unlock_grant": None,
+        return {**result, "unlock_status": "unavailable",
                 "unlock_error_code": "HARDWARE_UNAVAILABLE"}
 
 
@@ -82,12 +81,10 @@ async def validate_qr(request: Request, payload: ValidateQrRequest,
 async def retry_retrieval_unlock(
     request: Request, session_id: UUID,
     kiosk: Annotated[dict, Depends(get_kiosk_session)],
-    payload: UnlockRequest | None = None,
 ):
     result = await request.app.state.kiosks.enqueue_workflow_unlock(
-        kiosk, session_id=str(session_id),
-        grant=payload.unlock_grant if payload else None)
-    return {"status": result["status"], "unlock_grant": result.get("unlock_grant")}
+        kiosk, session_id=str(session_id))
+    return {"status": result["status"]}
 
 
 @router.get("/admin/logs", response_model=list[RetrievalLogResponse])

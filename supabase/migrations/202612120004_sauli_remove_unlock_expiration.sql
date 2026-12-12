@@ -1,0 +1,8 @@
+-- Direct unlock expiration was enforced only by FastAPI and Raspberry Pi.
+-- Those services now omit and ignore command time claims. The functions
+-- installed by 202612120003 need no replacement: their authorization JSON's
+-- expires_at field is unused by direct dispatch, and their expired-error code
+-- is only a legacy result handler, not an expiration check.
+-- No database objects or application records are changed by this migration.
+-- If 202612120003 was applied through SQL Editor, record that version as
+-- applied in Supabase migration history before running db push.

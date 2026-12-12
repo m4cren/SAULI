@@ -33,7 +33,6 @@ function useKioskFlow() {
   const [localPhase, setLocalPhase] = useState<HardwareWorkflow["local_phase"]>(null);
   const [locallyCompleted, setLocallyCompleted] = useState(false);
   const [syncPending, setSyncPending] = useState(false);
-  const [unlockGrantInvalid, setUnlockGrantInvalid] = useState(false);
   const [lightFault, setLightFault] = useState(false);
   const lightOwned = useRef(false);
   const files = useRef<{ front: File | null; back: File | null }>({ front: null, back: null });
@@ -196,7 +195,6 @@ function useKioskFlow() {
     setLocalPhase(null);
     setLocallyCompleted(false);
     setSyncPending(false);
-    setUnlockGrantInvalid(false);
     setLightFault(false);
     dispatch({ type: "RESET" });
   }
@@ -265,7 +263,6 @@ function useKioskFlow() {
       setAnalysis(null);
       setUnlockStatus(assigned.unlock_status);
       setUnlockError(assigned.unlock_error_code ? `Door unlock failed (${assigned.unlock_error_code}).` : null);
-      setUnlockGrantInvalid(false);
       dispatch({ type: "FOUND_CONFIRMED", assignment: assigned });
     } catch (error) {
       if (error instanceof SauliApiError && error.code === "NO_AVAILABLE_STORAGE_SLOT") dispatch({ type: "NO_SLOTS", size: error.requestedSize ?? state.storageSize });
@@ -300,7 +297,6 @@ function useKioskFlow() {
       qrFile.current = null;
       setUnlockStatus(retrieval.unlock_status);
       setUnlockError(retrieval.unlock_error_code ? `Door unlock failed (${retrieval.unlock_error_code}).` : null);
-      setUnlockGrantInvalid(false);
       dispatch({ type: "QR_VALID", retrieval });
     } catch (cause) {
       dispatch({ type: "QR_INVALID", message: cause instanceof SauliApiError && cause.code
@@ -340,22 +336,16 @@ function useKioskFlow() {
     setUnlockError(null);
     try {
       const result = assignment
-        ? await requestFoundUnlock(assignment.item_id,
-          unlockGrantInvalid ? null : assignment.unlock_grant)
-        : await requestRetrievalUnlock(retrieval!.id,
-          unlockGrantInvalid ? null : retrieval!.unlock_grant);
+        ? await requestFoundUnlock(assignment.item_id)
+        : await requestRetrievalUnlock(retrieval!.id);
       if (["pending", "claimed", "acked"].includes(result.status)) {
         setUnlockStatus("queued");
-        setUnlockGrantInvalid(false);
         setUnlockError(null);
         dispatch({ type: "SET_ERROR", message: null });
       } else {
         setUnlockError(`Unlock was not acknowledged (${result.status}).`);
       }
     } catch (cause) {
-      if (cause instanceof SauliApiError && ["UNLOCK_GRANT_EXPIRED", "UNLOCK_GRANT_REPLAYED", "HARDWARE_NOT_READY", "SENSOR_STATE_MISMATCH", "HX711_SENSOR_NOT_READY", "DOOR_NOT_CLOSED", "DOOR_WORKFLOW_BUSY"].includes(cause.code ?? "")) {
-        setUnlockGrantInvalid(true);
-      }
       const reason = cause instanceof Error ? cause.message : "The door could not be requested. Please ask staff for help.";
       setUnlockError(cause instanceof SauliApiError && cause.code
         ? `${reason} (${cause.code})` : reason);

@@ -6,8 +6,6 @@ import binascii
 import hashlib
 import hmac
 import json
-import time
-from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
@@ -37,7 +35,6 @@ class DirectHardwareGateway:
     def issue_unlock_grant(self, device: dict, authorization: dict, *,
                            workflow_id: str, operation: str) -> str:
         endpoint = self._endpoint(device["id"])
-        now = int(time.time())
         action = authorization["action"]
         claims = {
             "v": 1, "jti": str(authorization["command_id"]),
@@ -46,7 +43,6 @@ class DirectHardwareGateway:
             "door": action.removeprefix("pulse_"),
             "slot": authorization["assigned_slot"],
             "expected_slots": authorization.get("expected_slots"),
-            "iat": now, "exp": now + self.settings.hardware_unlock_grant_ttl_seconds,
         }
         payload = self._encode(json.dumps(
             claims, sort_keys=True, separators=(",", ":")).encode("utf-8"))
@@ -55,8 +51,7 @@ class DirectHardwareGateway:
         return f"{payload}.{signature}"
 
     def verify_unlock_grant(self, device: dict, grant: str, *,
-                            workflow_id: str, operation: str,
-                            consume: bool = False) -> dict:
+                            workflow_id: str, operation: str) -> dict:
         if not isinstance(grant, str) or not 80 <= len(grant) <= 8192:
             raise ServiceError("INVALID_UNLOCK_GRANT", "The door authorization is invalid.", 403)
         try:
@@ -73,11 +68,8 @@ class DirectHardwareGateway:
             UUID(claims["workflow_id"])
         except (ValueError, KeyError, TypeError, json.JSONDecodeError, binascii.Error) as exc:
             raise ServiceError("INVALID_UNLOCK_GRANT", "The door authorization is invalid.", 403) from exc
-        now = int(time.time())
-        if claims.get("v") != 1 or type(claims.get("iat")) is not int or type(claims.get("exp")) is not int:
+        if claims.get("v") != 1:
             raise ServiceError("INVALID_UNLOCK_GRANT", "The door authorization is invalid.", 403)
-        if claims["exp"] <= now or claims["iat"] > now + 5:
-            raise ServiceError("UNLOCK_GRANT_EXPIRED", "The door authorization expired. Request a new authorization.", 409)
         if (claims["device_id"] != str(device["id"])
                 or claims["unit_id"] != str(device["unit_id"])):
             raise ServiceError("UNLOCK_GRANT_DEVICE_MISMATCH", "The authorization belongs to another kiosk.", 403)
@@ -90,15 +82,6 @@ class DirectHardwareGateway:
                 or slot.startswith("P-") != (door == "pocket")
                 or (expected_slots is not None and not isinstance(expected_slots, list))):
             raise ServiceError("INVALID_UNLOCK_GRANT", "The door authorization is invalid.", 403)
-        self._used_grants = {
-            key: value for key, value in self._used_grants.items()
-            if value["exp"] > now
-        }
-        if consume:
-            if claims["jti"] in self._used_grants:
-                raise ServiceError("UNLOCK_GRANT_REPLAYED", "This door authorization was already used.", 409)
-            self._used_grants[claims["jti"]] = {
-                "exp": claims["exp"], "status": "consumed"}
         return claims
 
     @staticmethod
@@ -143,11 +126,10 @@ class DirectHardwareGateway:
         # Reserve locally against concurrent requests, but retain an uncertain
         # state that can be resolved from the authenticated Pi rather than
         # treating a network failure as proof that delivery did not happen.
-        self._used_grants[command_id] = {"exp": claims["exp"], "status": "inflight"}
+        self._used_grants[command_id] = {"status": "inflight"}
         command = {
             "id": command_id, "device_id": claims["device_id"],
             "action": f"pulse_{claims['door']}",
-            "expires_at": datetime.fromtimestamp(claims["exp"], UTC).isoformat(),
             "assigned_slot": claims["slot"],
             "expected_slots": claims["expected_slots"],
             "transport": "direct", "grant": grant,

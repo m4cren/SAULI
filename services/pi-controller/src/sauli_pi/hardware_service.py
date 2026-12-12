@@ -52,7 +52,7 @@ class DirectCommand(BaseModel):
     id: UUID
     device_id: UUID
     action: Literal["pulse_pocket", "pulse_medium", "capture_light_on", "capture_light_off"]
-    expires_at: datetime
+    expires_at: datetime | None = None
     transport: Literal["direct"]
     assigned_slot: str | None = Field(default=None, pattern=r"^(P-0[1-8]|M-0[1-4])$")
     expected_slots: list[ExpectedSlot] | None = Field(default=None, max_length=12)
@@ -280,15 +280,16 @@ class HardwareService:
         try:
             value = json.loads(self._replay_file.read_text(encoding="utf-8"))
             if not isinstance(value, dict):
-                return
-            for command_id, result in list(value.items())[-256:]:
+                raise ValueError("Invalid direct-command replay file")
+            for command_id, result in value.items():
                 UUID(command_id)
-                if isinstance(result, dict) and result.get("id") == command_id:
-                    self._command_results[command_id] = result
-        except (OSError, ValueError, TypeError):
-            # A missing or invalid cache fails closed only for commands that the
-            # current process has seen; command expiry remains the outer bound.
-            self._command_results = {}
+                if not isinstance(result, dict) or result.get("id") != command_id:
+                    raise ValueError("Invalid direct-command replay entry")
+                self._command_results[command_id] = result
+        except FileNotFoundError:
+            pass
+        except (OSError, ValueError, TypeError) as exc:
+            raise RuntimeError("Cannot safely load direct-command replay file") from exc
 
     def _save_replay_results(self) -> bool:
         if self._replay_file is None:
@@ -457,8 +458,6 @@ class HardwareService:
                 return result
             result = await self.handle_command(row)
             self._command_results[command_id] = result.copy()
-            while len(self._command_results) > 256:
-                self._command_results.pop(next(iter(self._command_results)))
             self._save_replay_results()
             return result
 
@@ -482,23 +481,17 @@ class HardwareService:
             UUID(claims["workflow_id"])
         except (KeyError, TypeError, ValueError, json.JSONDecodeError, binascii.Error) as exc:
             raise ValueError("invalid_unlock_grant") from exc
-        now = int(datetime.now(UTC).timestamp())
-        if (claims.get("v") != 1 or type(claims.get("iat")) is not int
-                or type(claims.get("exp")) is not int):
+        if claims.get("v") != 1:
             raise ValueError("invalid_unlock_grant")
-        if claims["exp"] <= now or claims["iat"] > now + 5:
-            raise ValueError("unlock_grant_expired")
         expected_rows = row.get("expected_slots")
         assigned = row.get("assigned_slot")
         operation = claims.get("operation")
-        expires = datetime.fromisoformat(row["expires_at"].replace("Z", "+00:00"))
         if (claims["jti"] != str(row.get("id"))
                 or claims["device_id"] != str(self.settings.get("device_id"))
                 or claims.get("door") != door
                 or claims.get("slot") != assigned
                 or operation not in {"deposit", "retrieval"}
-                or claims.get("expected_slots") != expected_rows
-                or abs(expires.timestamp() - claims["exp"]) > 1):
+                or claims.get("expected_slots") != expected_rows):
             raise ValueError("unlock_grant_claim_mismatch")
         return claims
 
@@ -1106,9 +1099,10 @@ class HardwareService:
         self._recent_commands.append(command_id)
         self._seen.add(command_id)
         try:
-            expiry = datetime.fromisoformat(row["expires_at"].replace("Z", "+00:00"))
-            if expiry <= datetime.now(UTC):
-                raise ValueError("expired")
+            if row.get("transport") != "direct" or action in {"capture_light_on", "capture_light_off"}:
+                expiry = row.get("expires_at")
+                if expiry is None or datetime.fromisoformat(expiry.replace("Z", "+00:00")) <= datetime.now(UTC):
+                    raise ValueError("expired")
             if row.get("device_id") != self.settings.get("device_id"):
                 raise ValueError("device_mismatch")
             if self.settings["mode"] != "real":
@@ -1208,7 +1202,7 @@ class HardwareService:
                             "door_workflow_busy", "door_not_closed", "hardware_not_ready",
                             "sensor_state_mismatch", "hx711_sensor_not_ready",
                             "invalid_unlock_grant",
-                            "unlock_grant_expired", "unlock_grant_claim_mismatch"}:
+                            "unlock_grant_claim_mismatch"}:
                 code = "invalid_command"
             log_event("command_failed", command_id=command_id, code=code)
             return {"id": command_id, "status": "failed", "code": code}

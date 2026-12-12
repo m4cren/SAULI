@@ -1,5 +1,7 @@
 # SAULI system architecture and unlock investigation
 
+Historical investigation snapshot. The direct unlock expiry findings and command examples below describe the prior implementation; see `SAULI_UNLOCK_SIMPLIFICATION_REPORT.md` for the current clock-free direct unlock path.
+
 Repository snapshot investigated: 12 December 2026. This is a source-level investigation; no deployed Pi, API, frontend, ESP32, or Supabase instance was queried. A `200` confirmation followed by `409` unlock is an observed symptom supplied with the request, not a confirmed runtime root cause. Paths and line numbers below refer to this checkout. Older migrations describe historical behavior; the latest applicable function definition takes precedence **only if those migrations were applied successfully**.
 
 ## 1. Executive summary
