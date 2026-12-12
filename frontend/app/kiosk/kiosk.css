@@ -118,8 +118,7 @@ body:has(.kiosk-shell)::-webkit-scrollbar {
 
 /* Deployment kiosk: compact landscape layout, strong typography and physical guidance.
    Scoped to the kiosk; no changes to claimant/admin styles. */
-.kiosk-shell { --kiosk-action-gradient:linear-gradient(145deg,#0b474f 0%,#197970 80%,#299f93 100%); background:#f3f7f6; font-size:clamp(18px,1.85vw,24px); line-height:1.3; }
-.kiosk-shell .kiosk-circuit { opacity:.12; }
+.kiosk-shell { --kiosk-action-gradient:linear-gradient(145deg,#0b474f 0%,#197970 80%,#299f93 100%); font-size:clamp(18px,1.85vw,24px); line-height:1.3; }
 .kiosk-shell .kiosk-main { width:min(calc(100% - 36px),1320px); padding:18px 0; gap:0; }
 .kiosk-shell .kiosk-card { border:1px solid #cddfdd; border-radius:18px; box-shadow:0 4px 16px #0b474f09; background:#fff; }
 .kiosk-shell .kiosk-button-primary,.kiosk-shell button.sauli-gradient { background:var(--kiosk-action-gradient); color:white; }
