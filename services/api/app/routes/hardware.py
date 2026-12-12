@@ -50,6 +50,8 @@ class Telemetry(BaseModel):
     type: Literal["telemetry"]
     seq: int = Field(ge=0)
     uptime_ms: int = Field(ge=0)
+    # Preserve the reported mode for the Supabase HX711 completion check.
+    sensor_mode: Literal["hx711", "switch"] | None = None
     slots: list[SlotReading] = Field(max_length=12)
 
 

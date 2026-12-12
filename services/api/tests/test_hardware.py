@@ -49,6 +49,40 @@ def test_direct_local_workflow_fields_validate_and_preserve_completion():
     assert parsed["local_completion"] == row["local_completion"]
 
 
+@pytest.mark.parametrize("sensor_mode", ["hx711", "switch", None])
+def test_workflow_event_preserves_sensor_mode_for_completion_rpc(sensor_mode):
+    device = {"id": str(uuid4()), "unit_id": str(uuid4())}
+    app = create_app(Settings(supabase_url=None, supabase_service_role_key=None,
+                              emailjs_enabled=False, hardware_transport="direct"))
+    app.dependency_overrides[get_device] = lambda: device
+    repository = SupabaseKioskRepository(None, hardware_transport="direct")
+    calls = []
+
+    async def rpc(name, params):
+        calls.append((name, params))
+        return {"phase": "completed", "finalized": True}
+
+    repository.rpc = rpc
+    app.state.kiosks = repository
+    data = snapshot()
+    telemetry = {"v": 1, "type": "telemetry", "seq": 42,
+                 "uptime_ms": 500, "slots": []}
+    if sensor_mode is not None:
+        telemetry["sensor_mode"] = sensor_mode
+    data["esp"] = {"connection": "online", "telemetry": telemetry}
+    data["local_completion"] = {"verified": True,
+                                "sensor_source": "esp32_hx711_bench_partial"}
+    with TestClient(app) as client:
+        response = client.post("/api/hardware/workflow-event", json={"snapshot": data})
+    assert response.status_code == 200
+    assert len(calls) == 1
+    name, params = calls[0]
+    assert name == "sauli_reconcile_local_hardware_completion"
+    forwarded = params["p_snapshot"]
+    assert forwarded["esp"]["telemetry"]["sensor_mode"] == sensor_mode
+    assert forwarded["local_completion"] == data["local_completion"]
+
+
 def test_legacy_heartbeat_preserves_unknown_pending_queue():
     assert HardwareSnapshot.model_validate(snapshot()).pending_presence_count is None
     assert HardwareSnapshot.model_validate({
