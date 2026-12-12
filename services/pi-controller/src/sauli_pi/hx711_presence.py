@@ -8,18 +8,18 @@ are approximate, not sensor-specific calibrated grams.
 from __future__ import annotations
 
 import math
+from dataclasses import dataclass
 
 # Fixed allowlist for the reduced-capacity bench firmware.
 BENCH_DISABLED_SLOTS = frozenset({"P-06", "P-08", "M-02", "M-04"})
-from dataclasses import dataclass
 
 
 @dataclass
 class SlotChange:
     baseline: float
-    expected: bool
-    present: bool
-    candidate: bool | None = None
+    expected: bool | None
+    present: bool | None
+    candidate: str | None = None
     samples: int = 0
     delta: float = 0.0
     # Reading at the most recent confirmed transition. While an item is
@@ -27,12 +27,16 @@ class SlotChange:
     # so returning it is an *opposite weight change*, not a demand to hit the
     # original startup/workflow weight again.
     change_reference: float = 0.0
+    last_reading: float = 0.0
+    last_direction: str | None = None
+    unexpected_direction: str | None = None
+    settled_samples: int = 0
 
 
 class HX711PresenceSession:
     """Convert stable signed changes into the existing boolean presence contract."""
 
-    def __init__(self, expected: dict[str, bool], telemetry: dict, *,
+    def __init__(self, expected: dict[str, bool] | None, telemetry: dict, *,
                  threshold_g: float = 4.0, medium_threshold_g: float = 4.0,
                  restore_g: float = 2.0,
                  stable_samples: int = 2, boot_id: str,
@@ -47,28 +51,32 @@ class HX711PresenceSession:
         self.last_seq: int | None = None
         self.invalid = False
         self.partial_bench = partial_bench
+        self._ignore_frames = 0
+        self._post_close_stable_frames: int | None = None
         rows = telemetry.get("slots")
         if telemetry.get("sensor_mode") != "hx711" or not isinstance(rows, list):
             raise ValueError("hx711_mode_required")
         measurements = {row.get("code"): row for row in rows if isinstance(row, dict)}
-        if set(measurements) != set(expected):
+        if expected is not None and set(measurements) != set(expected):
             raise ValueError("hx711_sensor_data_incomplete")
         self.slots: dict[str, SlotChange] = {}
         self.unavailable_slots: set[str] = set()
         self._expected_unavailable: dict[str, bool] = {}
-        for code, present in expected.items():
+        for code in (expected if expected is not None else measurements):
             row = measurements[code]
             reading = self._reading(row)
             if not self._healthy(row) or (partial_bench and code in BENCH_DISABLED_SLOTS):
-                if partial_bench:
+                if partial_bench or expected is None:
                     # Bench mode: a bad channel cannot silence all connected
                     # sensors. It remains unverified, never an item event.
                     self.unavailable_slots.add(code)
-                    self._expected_unavailable[code] = present
+                    self._expected_unavailable[code] = (expected or {}).get(code, False)
                     continue
                 raise ValueError("hx711_sensor_not_ready")
+            present = expected[code] if expected is not None else None
             self.slots[code] = SlotChange(
-                float(reading), present, present, change_reference=float(reading))
+                float(reading), present, present, change_reference=float(reading),
+                last_reading=float(reading))
         if not self.slots:
             raise ValueError("hx711_no_usable_sensors")
 
@@ -105,6 +113,55 @@ class HX711PresenceSession:
         default = self.threshold_g if code.startswith("P-") else self.medium_threshold_g
         return self.slot_thresholds_g.get(code, default)
 
+    def attach(self, expected: dict[str, bool], telemetry: dict) -> None:
+        """Attach workflow occupancy to the same detector used by diagnostics."""
+        rows = {row.get("code"): row for row in telemetry.get("slots", [])
+                if isinstance(row, dict)}
+        if set(rows) != set(expected) or self.invalid:
+            raise ValueError("hx711_sensor_data_incomplete")
+        for code, state in self.slots.items():
+            current = self._reading(rows[code])
+            if not self._healthy(rows[code]) or current is None:
+                continue
+            value = float(current)
+            state.expected = expected[code]
+            state.present = expected[code]
+            state.baseline = value
+            state.change_reference = value
+            state.last_reading = value
+            state.candidate = None
+            state.samples = 0
+            state.last_direction = None
+            state.unexpected_direction = None
+            state.settled_samples = 0
+        self._expected_unavailable = {code: expected[code]
+                                      for code in self.unavailable_slots}
+
+    def detach(self) -> None:
+        """Keep diagnostic movement history without retaining workflow occupancy."""
+        for state in self.slots.values():
+            state.expected = None
+            state.present = None
+            state.unexpected_direction = None
+            state.candidate = None
+            state.samples = 0
+        self._post_close_stable_frames = None
+
+    def ignore_frames(self, count: int) -> None:
+        """Discard short reed-close vibrations without changing occupancy."""
+        self._ignore_frames = max(self._ignore_frames, count)
+        self._post_close_stable_frames = 0
+        for state in self.slots.values():
+            state.candidate = None
+            state.samples = 0
+
+    @property
+    def settling(self) -> bool:
+        return (self._ignore_frames > 0
+                or (self._post_close_stable_frames is not None
+                    and self._post_close_stable_frames < 2)
+                or any(state.candidate is not None for state in self.slots.values()))
+
     def observe(self, telemetry: dict, boot_id: str | None) -> None:
         if self.invalid:
             return
@@ -122,68 +179,88 @@ class HX711PresenceSession:
         if not isinstance(rows, list):
             return
         measurements = {row.get("code"): row for row in rows if isinstance(row, dict)}
+        unstable = False
         for code, state in self.slots.items():
             row = measurements.get(code, {})
             grams = self._reading(row)
             if not self._healthy(row):
+                unstable = True
                 state.candidate = None
                 state.samples = 0
                 continue
             current = float(grams)
-            state.delta = current - state.baseline  # Diagnostics only.
-            threshold = self._change_threshold(code)
-            # A quarter-gram of reverse-edge hysteresis prevents a returned
-            # item sitting just below the original trigger (for example 7.8 g
-            # of reversal after an 8 g lift) from staying in warning forever.
-            # It is NOT a tolerance around the old baseline.
-            reverse_threshold = max(self.restore_g, threshold - 0.25)
-            reference = state.change_reference
-            # Detect a *directional weight change*, independent of the item's
-            # measured mass or its original load distribution. For example:
-            # occupied -> stable decrease -> lifted; lifted -> stable increase
-            # from the removed level -> returned. An item does not have to put
-            # the platform back at its initial baseline to clear a warning.
-            if state.present == state.expected:
-                if state.expected and reference - current >= threshold:
-                    desired = False
-                elif not state.expected and current - reference >= threshold:
-                    desired = True
-                else:
-                    state.candidate = None
-                    state.samples = 0
-                    continue
-            else:
-                # The item's load can keep settling after the first confirmed
-                # movement. Track the lowest lifted / highest placed level and
-                # wait for a stable reverse edge from that level.
-                if state.expected:  # Originally occupied, now lifted.
-                    reference = min(reference, current)
-                    state.change_reference = reference
-                    desired = True if current - reference >= reverse_threshold else None
-                else:  # Originally empty, now incorrectly filled.
-                    reference = max(reference, current)
-                    state.change_reference = reference
-                    desired = False if reference - current >= reverse_threshold else None
-                if desired is None:
-                    state.candidate = None
-                    state.samples = 0
-                    continue
-            if desired == state.present:
+            if abs(current - state.last_reading) > 0.5:
+                unstable = True
+            state.delta = current - state.baseline
+            if self._ignore_frames:
                 state.candidate = None
                 state.samples = 0
+                state.last_reading = current
+                continue
+            threshold = self._change_threshold(code)
+            displaced = (state.expected is not None and state.present != state.expected)
+            active = displaced or state.unexpected_direction is not None
+            reverse_threshold = max(self.restore_g, threshold - 0.25)
+            reference = state.change_reference
+            active_direction = state.unexpected_direction
+            if active_direction is None and displaced:
+                active_direction = "decreased" if state.expected else "increased"
+            if active_direction == "increased":
+                reference = max(reference, current)
+            elif active_direction == "decreased":
+                reference = min(reference, current)
+            state.change_reference = reference
+            difference = current - reference
+            limit = reverse_threshold if active and (
+                (active_direction == "increased" and difference < 0) or
+                (active_direction == "decreased" and difference > 0)) else threshold
+            direction = ("increased" if difference >= limit else
+                         "decreased" if difference <= -limit else None)
+            if direction is None:
+                state.candidate = None
+                state.samples = 0
+                # A resting baseline follows only tiny consecutive steps near
+                # its current anchor. A larger step freezes it until movement
+                # is confirmed or the reading settles again.
+                if (abs(current - state.last_reading) <= 0.15
+                        and abs(difference) < 1.0):
+                    state.settled_samples += 1
+                    if state.settled_samples >= 2:
+                        state.baseline = current
+                        state.change_reference = current
+                else:
+                    state.settled_samples = 0
             else:
-                if state.candidate == desired:
+                state.settled_samples = 0
+                if state.candidate == direction:
                     state.samples += 1
                 else:
-                    state.candidate = desired
+                    state.candidate = direction
                     state.samples = 1
                 if state.samples >= self.stable_samples:
-                    state.present = desired
-                    # Use the confirmed reading as the new edge anchor; the
-                    # original workflow baseline stays unchanged for diagnostics.
+                    state.last_direction = direction
+                    if state.expected is not None:
+                        if state.unexpected_direction is not None:
+                            if direction != state.unexpected_direction:
+                                state.unexpected_direction = None
+                        elif state.present == state.expected:
+                            if (direction == "increased") == (not state.expected):
+                                state.present = not state.expected
+                            else:
+                                state.unexpected_direction = direction
+                        elif (direction == "increased") == state.expected:
+                            state.present = state.expected
                     state.change_reference = current
                     state.candidate = None
                     state.samples = 0
+                else:
+                    unstable = True
+            state.last_reading = current
+        if self._ignore_frames:
+            self._ignore_frames -= 1
+        elif self._post_close_stable_frames is not None:
+            self._post_close_stable_frames = (
+                0 if unstable else self._post_close_stable_frames + 1)
 
     def capture_late_ready(self, telemetry: dict) -> list[str]:
         """Recover a boot-tared channel while the door is still closed.
@@ -202,7 +279,8 @@ class HX711PresenceSession:
                 expected = self._expected_unavailable[code]
                 reading = float(self._reading(row))
                 self.slots[code] = SlotChange(
-                    reading, expected, expected, change_reference=reading)
+                    reading, expected, expected, change_reference=reading,
+                    last_reading=reading)
                 recovered.append(code)
         self.unavailable_slots.difference_update(recovered)
         return recovered
@@ -220,20 +298,19 @@ class HX711PresenceSession:
                 # Disabled bench channels have no observation. Do not reuse a
                 # stale presence value or pretend they were verified.
                 row["present"] = None
+                row["movement_status"] = "unavailable"
                 continue
             row["baseline_g"] = state.baseline
             if self.invalid:
                 row.update(ready=False, present=None, fault="hx711_restarted")
                 row["weight_change_g"] = None
-                row["movement"] = None
+                row["movement_status"] = "unavailable"
                 continue
             grams = self._reading(row)
             healthy = self._healthy(row)
             row["weight_change_g"] = (round(float(grams) - state.baseline, 3)
                                       if healthy else None)
             row["present"] = state.present if healthy else None
-            # Debug UI only: expose *confirmed* workflow changes after debounce.
-            # Do not infer a movement from an isolated raw weight spike.
-            row["movement"] = ("placed" if state.present else "lifted") if (
-                healthy and state.present != state.expected) else None
+            row["movement_status"] = (
+                state.last_direction or "ready") if healthy else "unavailable"
         return telemetry

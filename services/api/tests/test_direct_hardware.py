@@ -742,12 +742,15 @@ def test_live_direct_warning_overrides_stale_database_incident_view():
             {"slot": "P-02", "kind": "wrong_placement"},
             {"slot": "M-01", "kind": "wrong_removal"},
         ],
-    }}
+    }, "esp": {"telemetry": {"slots": [
+        {"code": "P-01", "movement_status": "ready"},
+    ]}}}
     merge_direct_warning(result, state)
     assert result["wrong_slots"] == ["P-02", "M-01"]
     assert result["phase"] == "warning_active"
     assert result["assigned_slot"] == "P-01"
     assert result["assigned_present"] is False
+    assert result["assigned_movement_status"] == "ready"
     state["local_warning"]["violations"] = []
     state["local_warning"]["provisional_success"] = True
     merge_direct_warning(result, state)

@@ -1,7 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
-import { observeWeightChange, type Direction, type WeightObservation } from "./weightChanges";
+import { useEffect, useState } from "react";
 import styles from "./HardwareDebugPanel.module.css";
 
 type Slot = {
@@ -12,6 +11,7 @@ type Slot = {
   bench_estimated_grams?: number | null;
   raw?: number | null;
   fault?: string | null;
+  movement_status?: "ready" | "increased" | "decreased" | "unavailable";
 };
 type Unit = {
   unit_name: string;
@@ -47,10 +47,8 @@ function liveGrams(slot: Slot | undefined): { value: number; estimated: boolean 
 export default function HardwareDebugPanel() {
   const [units, setUnits] = useState<Unit[]>([]);
   const [selected, setSelected] = useState(0);
-  const [directions, setDirections] = useState<Record<string, Direction | null>>({});
   const [error, setError] = useState("");
   const [updatedAt, setUpdatedAt] = useState("");
-  const observations = useRef(new Map<string, WeightObservation>());
 
   useEffect(() => {
     let mounted = true;
@@ -67,34 +65,6 @@ export default function HardwareDebugPanel() {
         const data: { units?: Unit[] } = await response.json();
         if (!mounted || request.signal.aborted) return;
         const nextUnits = data.units || [];
-        const nextDirections: Record<string, Direction | null> = {};
-        nextUnits.forEach((unit, index) => {
-          const active = unit.connection === "online" &&
-            unit.esp.connection === "online" && unit.esp.sensor_mode === "hx711";
-          const prefix = `${index}:${unit.unit_name}:${unit.esp.boot_id ?? "unknown"}`;
-          for (const slot of unit.esp.slots || []) {
-            if (slot.fault === "disabled") continue;
-            const key = `${prefix}:${slot.code}`;
-            const reading = active ? liveGrams(slot) : null;
-            if (!reading) {
-              observations.current.delete(key);
-              continue;
-            }
-            const previous = observations.current.get(key);
-            // Distinct ESP telemetry frames count as distinct samples even when
-            // the stabilized raw counts happen to be identical.
-            const sampleId = unit.esp.telemetry_seq ?? slot.raw ?? null;
-            const observation = observeWeightChange(previous, reading.value, sampleId, slot.code);
-            observations.current.set(key, observation);
-            nextDirections[key] = observation.lastDirection;
-          }
-        });
-        // Each ESP boot gets a fresh reference; stale boot observations are discarded.
-        const activeKeys = new Set(Object.keys(nextDirections));
-        for (const key of observations.current.keys()) {
-          if (!activeKeys.has(key)) observations.current.delete(key);
-        }
-        setDirections(nextDirections);
         setUnits(nextUnits);
         setError("");
         setUpdatedAt(new Date().toLocaleTimeString());
@@ -122,7 +92,6 @@ export default function HardwareDebugPanel() {
   const unit = units[selected];
   const online = !error && unit?.connection === "online" && unit.esp.connection === "online";
   const hx711 = unit?.esp.sensor_mode === "hx711";
-  const prefix = `${selected}:${unit?.unit_name ?? ""}:${unit?.esp.boot_id ?? "unknown"}`;
 
   return <main className={styles.page}>
     <header className={styles.header}>
@@ -144,13 +113,15 @@ export default function HardwareDebugPanel() {
           const missing = slot?.fault === "disabled";
           const reading = !missing && online && hx711 ? liveGrams(slot) : null;
           const ready = reading !== null;
-          const direction = directions[`${prefix}:${code}`];
+          const direction = slot?.movement_status;
           const state = missing ? "Temporarily disabled"
-            : !online || !hx711 || !slot || !slot.ready || slot.fault ? "Unavailable"
+            : !online ? "Not connected"
+            : !hx711 || !slot || !slot.ready || slot.fault ? "Unavailable"
             : !slot.tare_ready ? "Taring…"
             : !reading ? "No reading"
             : direction === "increased" ? "↑ Weight increased"
-            : direction === "decreased" ? "↓ Weight decreased" : "Ready";
+            : direction === "decreased" ? "↓ Weight decreased"
+            : direction === "ready" ? "Ready" : "Unavailable";
           return <article key={code} className={styles.slot} data-state={direction || "idle"}
             data-missing={missing || !ready}>
             <b>{code}</b>

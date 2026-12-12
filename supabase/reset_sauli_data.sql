@@ -114,6 +114,8 @@ where id in (select id from sauli_reset_slots)
 -- Preserve out-of-service maintenance flags (including the reduced-capacity
 -- bench slots P-06/P-08/M-02/M-04) and inactive legacy positions. Never
 -- reopen physically isolated slots as a side effect of resetting records.
+-- The additive 202612120005 migration marks those four empty bench slots
+-- out of service; this reset preserves that status while releasing records.
 delete from public.found_items where id in (select id from sauli_reset_items);
 
 -- Unit-specific resets retain shared claimant reports and search history.

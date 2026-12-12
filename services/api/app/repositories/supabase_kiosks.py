@@ -30,6 +30,12 @@ def valid_secret(value: str | None) -> bool:
                 and all(char.isalnum() or char in "-_" for char in value))
 
 
+def direct_movement_status(state: dict, slot: str | None) -> str | None:
+    rows = (((state.get("esp") or {}).get("telemetry") or {}).get("slots") or [])
+    return next((row.get("movement_status") for row in rows
+                 if isinstance(row, dict) and row.get("code") == slot), None)
+
+
 def merge_direct_warning(result: dict, state: dict) -> None:
     """Overlay authenticated live Pi evidence without making it routine DB data."""
     warning = state.get("local_warning") or {}
@@ -39,6 +45,8 @@ def merge_direct_warning(result: dict, state: dict) -> None:
     violations = warning.get("violations") or []
     result["assigned_slot"] = warning.get("assigned_slot")
     result["assigned_present"] = warning.get("assigned_present")
+    result["assigned_movement_status"] = direct_movement_status(
+        state, warning.get("assigned_slot"))
     result["expected_present"] = warning.get("expected_present")
     result["provisional_success"] = warning.get("provisional_success") is True
     result["awaiting_finalization"] = warning.get("awaiting_finalization") is True
@@ -491,6 +499,8 @@ class SupabaseKioskRepository:
                         "unlock_retry_available": False,
                         "assigned_slot": warning.get("assigned_slot"),
                         "assigned_present": warning.get("assigned_present"),
+                        "assigned_movement_status": direct_movement_status(
+                            live, warning.get("assigned_slot")),
                         "expected_present": warning.get("expected_present"),
                         "provisional_success": warning.get("provisional_success") is True,
                         "awaiting_finalization": warning.get("awaiting_finalization") is True,

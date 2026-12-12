@@ -29,6 +29,7 @@ function useKioskFlow() {
   // Do not overwrite the actual unlock POST error with a periodic GET poll.
   const [unlockError, setUnlockError] = useState<string | null>(null);
   const [assignedPresent, setAssignedPresent] = useState<boolean | null>(null);
+  const [assignedMovementStatus, setAssignedMovementStatus] = useState<HardwareWorkflow["assigned_movement_status"]>(null);
   const [expectedPresent, setExpectedPresent] = useState<boolean | null>(null);
   const [localPhase, setLocalPhase] = useState<HardwareWorkflow["local_phase"]>(null);
   const [locallyCompleted, setLocallyCompleted] = useState(false);
@@ -120,6 +121,7 @@ function useKioskFlow() {
         setLastUnlock(workflow.last_unlock);
         setUnlockCommandStatus(workflow.unlock_command_status);
         setAssignedPresent(workflow.assigned_present);
+        setAssignedMovementStatus(workflow.assigned_movement_status ?? null);
         setExpectedPresent(workflow.expected_present);
         setLocalPhase(workflow.local_phase);
         setLocallyCompleted(workflow.locally_completed);
@@ -135,7 +137,7 @@ function useKioskFlow() {
           else if (state.modal === "wrongItem" && isResolvedWarning(workflow)) dispatch({ type: "WRONG_ITEM_RETURNED" });
           else if (isFinalizedRetrieval(workflow)) dispatch({ type: "CORRECT_ITEM" });
         }
-      } catch { if (active) { setHardwareOnline(false); setHardwarePhase(null); setHardwareDoor("unknown"); setLastUnlock(null); setUnlockCommandStatus(null); setAssignedPresent(null); setExpectedPresent(null); setLocalPhase(null); setLocallyCompleted(false); setSyncPending(false); setHardwareError("Live hardware status is unavailable. Keep the door and item unchanged while SAULI reconnects."); } }
+      } catch { if (active) { setHardwareOnline(false); setHardwarePhase(null); setHardwareDoor("unknown"); setLastUnlock(null); setUnlockCommandStatus(null); setAssignedPresent(null); setAssignedMovementStatus(null); setExpectedPresent(null); setLocalPhase(null); setLocallyCompleted(false); setSyncPending(false); setHardwareError("Live hardware status is unavailable. Keep the door and item unchanged while SAULI reconnects."); } }
       finally { polling = false; }
     }
     void poll();
@@ -389,7 +391,7 @@ function useKioskFlow() {
   }
 
   return {
-    state, slots, availableCount, availability, availabilityError, hardwareOnline, hardwarePhase, hardwareDoor, hardwareError, unlockError, assignedPresent, expectedPresent, localPhase, locallyCompleted, syncPending, lastUnlock, unlockCommandStatus, unlockStatus, busy, analysis,
+    state, slots, availableCount, availability, availabilityError, hardwareOnline, hardwarePhase, hardwareDoor, hardwareError, unlockError, assignedPresent, assignedMovementStatus, expectedPresent, localPhase, locallyCompleted, syncPending, lastUnlock, unlockCommandStatus, unlockStatus, busy, analysis,
     setCaptureLightFault: setLightFault,
     selectFile, reset, retakePhotos, retakeSide, identify, confirmFound, saveReview, validateQr, validatePayload, tryAnotherQr, retryUnlock,
     startFound: () => dispatch({ type: "START_FOUND" }),

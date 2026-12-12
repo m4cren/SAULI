@@ -236,6 +236,7 @@ class HardwareService:
         # Cleared at every new/synchronized workflow; does not touch ESP inputs.
         self._simulated_presence: dict[str, bool] = {}
         self._hx_session: HX711PresenceSession | None = None
+        self._weight_monitor: HX711PresenceSession | None = None
         self._hx_monitor_error: str | None = None
         # Test-only wrong-lift incidents for empty alternative compartments.
         # These are warnings, NOT fabricated item-presence readings.
@@ -571,15 +572,13 @@ class HardwareService:
         if operation is None or self._hx_session is not None:
             return
         try:
-            monitor = HX711PresenceSession(
-                operation["expected"], telemetry,
-                threshold_g=float(self.settings.get("hx711_pocket_change_threshold_g", 4.0)),
-                medium_threshold_g=float(self.settings.get("hx711_medium_change_threshold_g", 4.0)),
-                restore_g=float(self.settings.get("hx711_restore_threshold_g", 2.0)),
-                stable_samples=int(self.settings.get("hx711_stable_telemetry_samples", 2)),
-                slot_thresholds_g=self.settings.get("hx711_slot_thresholds_g", {}),
-                boot_id=self.esp.boot_id or "",
-                partial_bench=HX711PresenceSession.is_partial_bench(telemetry))
+            monitor = self._weight_monitor
+            if (monitor is not None and not monitor.invalid
+                    and monitor.boot_id == (self.esp.boot_id or "")
+                    and monitor.partial_bench == self._uses_bench_mask(telemetry)):
+                monitor.attach(operation["expected"], telemetry)
+            else:
+                monitor = self._new_weight_monitor(telemetry, operation["expected"])
         except ValueError as exc:
             reason = str(exc)
             if self._hx_monitor_error != reason:
@@ -588,12 +587,29 @@ class HardwareService:
             self._hx_monitor_error = reason
             return
         self._hx_session = monitor
+        self._weight_monitor = monitor
         self._hx_monitor_error = ("assigned_sensor_unavailable" if
                                   operation["assigned_slot"] not in monitor.slots else None)
         log_event("hx711_monitor_started", assigned_slot=operation["assigned_slot"],
                   monitored_slots=sorted(monitor.slots),
                   unavailable_slots=sorted(monitor.unavailable_slots))
         self._changed()
+
+    def _new_weight_monitor(self, telemetry: dict,
+                            expected: dict[str, bool] | None = None) -> HX711PresenceSession:
+        return HX711PresenceSession(
+            expected, telemetry,
+            threshold_g=float(self.settings.get("hx711_pocket_change_threshold_g", 4.0)),
+            medium_threshold_g=float(self.settings.get("hx711_medium_change_threshold_g", 4.0)),
+            restore_g=float(self.settings.get("hx711_restore_threshold_g", 2.0)),
+            stable_samples=int(self.settings.get("hx711_stable_telemetry_samples", 2)),
+            slot_thresholds_g=self.settings.get("hx711_slot_thresholds_g", {}),
+            boot_id=self.esp.boot_id or "",
+            partial_bench=self._uses_bench_mask(telemetry))
+
+    def _uses_bench_mask(self, telemetry: dict) -> bool:
+        return (self.config.unit_code == "SAULI-LSPUSPCC-001"
+                or HX711PresenceSession.is_partial_bench(telemetry))
 
     def _local_warning_snapshot(self) -> dict:
         operation = self._local_operation
@@ -661,6 +677,11 @@ class HardwareService:
             present = self._local_present[slot]
             if present != expected:
                 current[slot] = "wrong_placement" if present else "wrong_removal"
+        if self._hx_session is not None:
+            for slot, state in self._hx_session.slots.items():
+                if state.unexpected_direction and slot in operation["expected"]:
+                    current[slot] = ("wrong_placement" if state.unexpected_direction == "increased"
+                                     else "wrong_removal")
         # Operator-only demo: an empty alternative slot cannot physically
         # produce a removal edge. Keep a synthetic incident until Restore so
         # Pi buzzer/SOS and backend warnings use the existing security path.
@@ -749,15 +770,15 @@ class HardwareService:
                 "warning": self._local_warning_snapshot()}
 
     def _simulated_telemetry(self, telemetry: dict) -> dict:
-        if (self._hx_session is None and
+        if (self._weight_monitor is None and
                 (not self.settings.get("sensor_simulation_enabled", False)
                  or not self._simulated_presence)):
             return telemetry
         # Only logical occupancy is overlaid. Real raw readings, faults,
         # timestamps and physical door checks remain authoritative.
         copy = json.loads(json.dumps(telemetry))
-        if self._hx_session is not None and copy.get("sensor_mode") == "hx711":
-            self._hx_session.overlay(copy)
+        if self._weight_monitor is not None and copy.get("sensor_mode") == "hx711":
+            self._weight_monitor.overlay(copy)
         for entry in copy.get("slots", []):
             code = entry.get("code")
             if code in self._simulated_presence:
@@ -773,18 +794,22 @@ class HardwareService:
             await self._refresh_guidance()
 
     async def _observe_local_telemetry(self, telemetry: dict) -> None:
-        if self._local_operation is None:
-            return
-        if telemetry.get("sensor_mode") == "hx711" and self._hx_session is None:
+        if (self._local_operation is not None and telemetry.get("sensor_mode") == "hx711"
+                and self._hx_session is None):
             # At unlock we may have caught the ESP before it finished startup
             # tare. Capture a fresh reference only while the door is still
             # CLOSED, before anybody can place or lift the item.
             if (self._local_operation.get("opened_at") is None
                     and self.gpio.doors[self._local_operation["door"]].snapshot()["door"] == "closed"):
                 self._initialize_hx_monitor(telemetry)
-            if self._hx_session is None:
-                return
-        if self._hx_session is not None:
+        if telemetry.get("sensor_mode") == "hx711" and (
+                self._weight_monitor is None or
+                (self._weight_monitor.invalid and self._local_operation is None)):
+            try:
+                self._weight_monitor = self._new_weight_monitor(telemetry)
+            except ValueError:
+                self._weight_monitor = None
+        if self._hx_session is not None and self._local_operation is not None:
             # A channel that was still boot-taring at unlock may join the
             # monitor later, but NEVER after the authorized door opens.
             operation = self._local_operation
@@ -796,7 +821,10 @@ class HardwareService:
                     if operation["assigned_slot"] in recovered:
                         self._hx_monitor_error = None
                     self._changed()
-            self._hx_session.observe(telemetry, self.esp.boot_id)
+        if self._weight_monitor is not None and telemetry.get("sensor_mode") == "hx711":
+            self._weight_monitor.observe(telemetry, self.esp.boot_id)
+        if self._local_operation is None:
+            return
         readings = self._simulated_telemetry(telemetry).get("slots")
         if not isinstance(readings, list):
             return
@@ -836,6 +864,8 @@ class HardwareService:
         monitor = self._hx_session if telemetry.get("sensor_mode") == "hx711" else None
         if telemetry.get("sensor_mode") == "hx711" and monitor is None:
             return None, "SENSOR_DATA_INCOMPLETE"
+        if monitor is not None and monitor.settling:
+            return None, "SENSOR_SETTLING"
         bench_missing = (monitor.unavailable_slots if monitor is not None
                          and monitor.only_disabled_slots_missing() else set())
         # Only the four allowlisted slots may be excluded during the masked bench
@@ -889,6 +919,8 @@ class HardwareService:
     async def _try_local_completion(self, telemetry: dict) -> bool:
         evidence, error = self._local_completion_evidence(telemetry)
         if evidence is None:
+            if error == "SENSOR_SETTLING":
+                return False
             self._finalization_error = error
             self._changed()
             await self._refresh_guidance(force=True)
@@ -925,6 +957,8 @@ class HardwareService:
         self._local_operation = None
         self._local_present = {}
         self._hx_session = None
+        if self._weight_monitor is not None:
+            self._weight_monitor.detach()
         self._hx_monitor_error = None
         self._simulated_presence = {}
         self._simulated_wrong_lifts.clear()
@@ -991,6 +1025,8 @@ class HardwareService:
                   and operation.get("phase") not in {"locally_completed", "synced"}):
                 operation["closed_at"] = entry["at"]
                 operation["phase"] = "door_closed"
+                if self._hx_session is not None:
+                    self._hx_session.ignore_frames(2)
                 telemetry = self.esp.last_telemetry or {}
                 operation["close_seq"] = telemetry.get("seq")
                 operation["close_boot_id"] = self.esp.boot_id

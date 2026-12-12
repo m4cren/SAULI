@@ -69,6 +69,7 @@ export interface HardwareWorkflow {
   door: "open" | "closed" | "unknown";
   assigned_slot: string | null;
   assigned_present: boolean | null;
+  assigned_movement_status?: "ready" | "increased" | "decreased" | "unavailable" | null;
   expected_present: boolean | null;
   provisional_success: boolean;
   awaiting_finalization: boolean;

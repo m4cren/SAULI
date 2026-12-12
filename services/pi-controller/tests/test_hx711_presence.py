@@ -1,9 +1,11 @@
 """HX711 migration regression tests: boot tare != empty, only workflow delta counts."""
 import copy
+import re
+from pathlib import Path
 
 import pytest
 
-from sauli_pi.hx711_presence import HX711PresenceSession
+from sauli_pi.hx711_presence import BENCH_DISABLED_SLOTS, HX711PresenceSession
 
 CODES = [f"P-{x:02}" for x in range(1, 9)] + [f"M-{x:02}" for x in range(1, 5)]
 
@@ -65,6 +67,121 @@ def test_noise_and_stale_frames_do_not_generate_events():
     assert session.slots["P-03"].present is False
     session.observe(update(initial, "P-03", 11, 10), "boot")
     assert session.slots["P-03"].present is True
+
+
+@pytest.mark.parametrize("occupied", [False, True])
+def test_slow_drift_past_four_grams_stays_ready(occupied):
+    initial = reading()
+    session = HX711PresenceSession({c: occupied for c in CODES}, initial, boot_id="drift")
+    for seq in range(2, 103):
+        frame = update(initial, "P-01", (seq - 1) * 0.05, seq)
+        session.observe(frame, "drift")
+    assert session.slots["P-01"].present is occupied
+    assert session.slots["P-01"].baseline > 4.5
+    assert get(session.overlay(frame), "P-01")["movement_status"] == "ready"
+
+
+@pytest.mark.parametrize("resting", [23.5, -18.0])
+def test_stable_nonzero_resting_weight_is_ready(resting):
+    initial = reading(resting)
+    session = HX711PresenceSession({c: False for c in CODES}, initial, boot_id="rest")
+    for seq in range(2, 8):
+        frame = update(initial, "M-01", resting + 0.05, seq)
+        session.observe(frame, "rest")
+    slot = get(session.overlay(frame), "M-01")
+    assert slot["movement_status"] == "ready"
+    assert slot["present"] is False
+
+
+def test_slow_legitimate_placement_is_confirmed_without_absorbing_it():
+    initial = reading()
+    session = HX711PresenceSession({c: False for c in CODES}, initial, boot_id="slow")
+    for seq in range(2, 19):
+        frame = update(initial, "P-01", min(4.5, (seq - 1) * 0.3), seq)
+        session.observe(frame, "slow")
+    assert session.slots["P-01"].present is True
+    assert get(session.overlay(frame), "P-01")["movement_status"] == "increased"
+    assert session.slots["P-01"].baseline == 4.5
+
+
+def test_wrong_direction_on_empty_slot_warns_then_restores():
+    initial = reading()
+    session = HX711PresenceSession({c: False for c in CODES}, initial, boot_id="wrong")
+    for seq in (2, 3):
+        session.observe(update(initial, "P-02", -5, seq), "wrong")
+    assert session.slots["P-02"].unexpected_direction == "decreased"
+    assert session.slots["P-02"].present is False
+    for seq in (4, 5):
+        session.observe(update(initial, "P-02", 0, seq), "wrong")
+    assert session.slots["P-02"].unexpected_direction is None
+    assert session.slots["P-02"].present is False
+
+
+def test_pi_diagnostics_and_workflow_share_one_movement_monitor(tmp_path):
+    import asyncio
+    from uuid import uuid4
+    from test_direct_commands import make_service, command
+
+    async def run():
+        device_id = str(uuid4())
+        service, _ = make_service(tmp_path, device_id)
+        async def noop(_message):
+            return None
+        service.esp.send = noop
+        service.esp.boot_id = "shared"
+        initial = bench_frame()
+        service.esp.last_telemetry = initial
+        await service._observe_local_telemetry(initial)
+        monitor = service._weight_monitor
+        assert monitor is not None
+        assert get(service._simulated_telemetry(copy.deepcopy(initial)), "P-01")[
+            "movement_status"] == "ready"
+        payload = command(device_id, "pocket", "deposit")
+        service._start_local_operation(payload, {"workflow_id": str(uuid4())})
+        assert service._hx_session is monitor
+        for seq in (2, 3):
+            frame = bench_frame(seq=seq)
+            get(frame, "P-01")["bench_estimated_grams"] = 5.0
+            await service._observe_local_telemetry(frame)
+        service.esp.last_telemetry = frame
+        snapshot = service.snapshot()
+        assert get(snapshot["esp"]["telemetry"], "P-01")[
+            "movement_status"] == "increased"
+        assert snapshot["local_warning"]["assigned_present"] is True
+        assert not snapshot["local_warning"]["active"]
+    asyncio.run(run())
+
+
+def test_esp_bench_mask_pi_and_sql_use_same_disabled_slots():
+    root = Path(__file__).resolve().parents[3]
+    platformio = (root / "firmware/esp32-weight/platformio.ini").read_text()
+    mask = int(re.search(r"SAULI_HX711_ENABLED_MASK=(0x[0-9A-Fa-f]+)", platformio).group(1), 16)
+    firmware_disabled = {code for index, code in enumerate(CODES)
+                         if mask & (1 << index) == 0}
+    assert firmware_disabled == BENCH_DISABLED_SLOTS
+    completion = (root / "supabase/migrations/202612120001_sauli_eight_sensor_bench_completion.sql").read_text()
+    isolation = (root / "supabase/migrations/202612120005_sauli_isolate_disabled_bench_slots.sql").read_text()
+    for code in BENCH_DISABLED_SLOTS:
+        assert f"'{code}'" in completion
+        assert f"'{code}'" in isolation
+    reservation = (root / "supabase/migrations/202611020001_sauli_multi_unit_foundation.sql").read_text()
+    assert "status = 'available' and is_active" in reservation
+
+
+def test_target_unit_never_monitors_disabled_slots_with_full_sensor_frame(tmp_path):
+    from dataclasses import replace
+    from uuid import uuid4
+    from test_direct_commands import make_service
+
+    service, _ = make_service(tmp_path, str(uuid4()))
+    service.config = replace(service.config, unit_code="SAULI-LSPUSPCC-001")
+    service.esp.boot_id = "full-frame"
+    monitor = service._new_weight_monitor(reading(), {c: False for c in CODES})
+    assert monitor.partial_bench
+    assert monitor.unavailable_slots == BENCH_DISABLED_SLOTS
+    assert not any(code in monitor.slots for code in BENCH_DISABLED_SLOTS)
+    # Full-firmware readings cannot masquerade as the required disabled fault.
+    assert get(monitor.overlay(reading()), "P-06")["present"] is None
 
 
 def test_reboot_during_workflow_fails_closed():
@@ -152,8 +269,9 @@ def test_pi_direct_workflow_hx711_wrong_compartment_buzzer_and_completion(tmp_pa
         assert "P-03" not in service._local_violations
         assert service.gpio.outputs["buzzer"] is False
         set_door(service, "pocket", "closed")
-        final = update(t, "P-01", -120, 8)
-        await service._observe_local_telemetry(final)
+        for seq in (8, 9, 10, 11):
+            final = update(t, "P-01", -120, seq)
+            await service._observe_local_telemetry(final)
         evidence, error = service._local_completion_evidence(final)
         assert error is None
         assert evidence["verified"] is True
@@ -191,21 +309,21 @@ def test_wrong_item_lift_and_return_is_detectable_after_boot_tare():
     assert session.slots["P-02"].present is True
 
 
-def test_debug_movement_appears_only_after_stable_workflow_change():
+def test_movement_status_appears_only_after_stable_workflow_change():
     initial = reading()
     session = HX711PresenceSession({c: False for c in CODES}, initial, boot_id="test")
-    assert get(session.overlay(copy.deepcopy(initial)), "P-02")["movement"] is None
+    assert get(session.overlay(copy.deepcopy(initial)), "P-02")["movement_status"] == "ready"
     first = update(initial, "P-02", 12, 2)
     session.observe(first, "test")
-    assert get(session.overlay(first), "P-02")["movement"] is None
+    assert get(session.overlay(first), "P-02")["movement_status"] == "ready"
     second = update(initial, "P-02", 13, 3)
     session.observe(second, "test")
-    assert get(session.overlay(second), "P-02")["movement"] == "placed"
-    assert get(session.overlay(second), "P-01")["movement"] is None
+    assert get(session.overlay(second), "P-02")["movement_status"] == "increased"
+    assert get(session.overlay(second), "P-01")["movement_status"] == "ready"
     restored = update(initial, "P-02", 0.1, 4)
     session.observe(restored, "test")
     session.observe(update(initial, "P-02", 0.2, 5), "test")
-    assert get(session.overlay(restored), "P-02")["movement"] is None
+    assert get(session.overlay(restored), "P-02")["movement_status"] == "decreased"
 
 def test_debug_reports_confirmed_lift_and_reboot_invalidates_it():
     initial = reading()
@@ -214,9 +332,9 @@ def test_debug_reports_confirmed_lift_and_reboot_invalidates_it():
     for seq in (2, 3):
         sample = update(initial, "P-01", -70, seq)
         session.observe(sample, "old")
-    assert get(session.overlay(sample), "P-01")["movement"] == "lifted"
+    assert get(session.overlay(sample), "P-01")["movement_status"] == "decreased"
     session.observe(update(initial, "P-01", -69, 4), "new")
-    assert get(session.overlay(sample), "P-01")["movement"] is None
+    assert get(session.overlay(sample), "P-01")["movement_status"] == "unavailable"
 
 
 def test_global_pocket_change_threshold_four_grams_both_directions():
@@ -384,9 +502,10 @@ def test_pi_bench_medium_weight_change_and_missing_slots_do_not_block_local_evid
         assert service._local_present["M-01"] is True
         assert not service._local_violations
         set_door(service, "medium", "closed")
-        t = bench_frame(seq=4)
-        get(t, "M-01")["bench_estimated_grams"] = 5.0
-        await service._observe_local_telemetry(t)
+        for seq in (4, 5, 6, 7):
+            t = bench_frame(seq=seq)
+            get(t, "M-01")["bench_estimated_grams"] = 5.0
+            await service._observe_local_telemetry(t)
         evidence, error = service._local_completion_evidence(t)
         assert error is None
         assert evidence["verified"]
@@ -398,6 +517,190 @@ def test_pi_bench_medium_weight_change_and_missing_slots_do_not_block_local_evid
         assert evidence["observed_slots"]["M-01"] is True
         assert evidence["sensor_source"] == "esp32_hx711_bench_partial"
 
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("operation,target_grams", [("deposit", 5.0), ("retrieval", -5.0)])
+def test_ready_unrelated_sensors_do_not_block_completion(tmp_path, operation, target_grams):
+    import asyncio
+    from uuid import uuid4
+    from test_direct_commands import make_service, command, set_door
+
+    async def run():
+        device_id = str(uuid4())
+        service, _ = make_service(tmp_path, device_id)
+        async def noop(_message):
+            return None
+        service.esp.send = noop
+        service.esp.boot_id = "bench-ready"
+        payload = command(device_id, "pocket", operation)
+        initial = bench_frame()
+        get(initial, "P-02")["bench_estimated_grams"] = 18.0
+        get(initial, "M-03")["bench_estimated_grams"] = -12.0
+        service.esp.last_telemetry = initial
+        service._start_local_operation(payload, {"workflow_id": str(uuid4())})
+        service.door_workflow.start(payload["id"], "pocket", "closed")
+        service.door_workflow.pulsing()
+        service.door_workflow.unlock_activated()
+        set_door(service, "pocket", "open")
+        for seq in (2, 3):
+            frame = copy.deepcopy(initial)
+            frame["seq"] = seq
+            get(frame, "P-01")["bench_estimated_grams"] = target_grams
+            await service._observe_local_telemetry(frame)
+        assert service._local_provisional
+        assert not service._local_violations
+        rows = service._simulated_telemetry(copy.deepcopy(frame))["slots"]
+        assert get({"slots": rows}, "P-02")["movement_status"] == "ready"
+        assert get({"slots": rows}, "M-03")["movement_status"] == "ready"
+        assert get({"slots": rows}, "P-01")["movement_status"] == (
+            "increased" if operation == "deposit" else "decreased")
+        set_door(service, "pocket", "closed")
+        for seq in (4, 5, 6, 7):
+            frame["seq"] = seq
+            await service._observe_local_telemetry(frame)
+        evidence, error = service._local_completion_evidence(frame)
+        assert error is None
+        assert evidence["verified"] is True
+        assert evidence["observed_slots"]["P-01"] is (operation == "deposit")
+    asyncio.run(run())
+
+
+def test_wrong_item_removal_and_restoration_drive_warning_from_confirmed_edges(tmp_path):
+    import asyncio
+    from uuid import uuid4
+    from test_direct_commands import make_service, command, set_door
+
+    async def run():
+        device_id = str(uuid4())
+        service, _ = make_service(tmp_path, device_id)
+        async def noop(_message):
+            return None
+        service.esp.send = noop
+        service.esp.boot_id = "wrong-item"
+        initial = bench_frame()
+        service.esp.last_telemetry = initial
+        payload = command(device_id, "pocket", "retrieval")
+        next(row for row in payload["expected_slots"] if row["code"] == "P-02")["present"] = True
+        service._start_local_operation(payload, {"workflow_id": str(uuid4())})
+        service.door_workflow.start(payload["id"], "pocket", "closed")
+        service.door_workflow.pulsing()
+        service.door_workflow.unlock_activated()
+        set_door(service, "pocket", "open")
+        for seq in (2, 3):
+            frame = bench_frame(seq=seq)
+            get(frame, "P-02")["bench_estimated_grams"] = -5.0
+            await service._observe_local_telemetry(frame)
+        assert service._local_violations == {"P-02": "wrong_removal"}
+        assert get(service._simulated_telemetry(copy.deepcopy(frame)), "P-02")[
+            "movement_status"] == "decreased"
+        for seq in (4, 5):
+            frame = bench_frame(seq=seq)
+            await service._observe_local_telemetry(frame)
+        assert not service._local_violations
+        assert service._local_present["P-02"] is True
+        assert get(service._simulated_telemetry(copy.deepcopy(frame)), "P-02")[
+            "movement_status"] == "increased"
+    asyncio.run(run())
+
+
+def test_door_closing_vibration_neither_warns_nor_verifies_early(tmp_path):
+    import asyncio
+    from uuid import uuid4
+    from test_direct_commands import make_service, command, set_door
+
+    async def run():
+        device_id = str(uuid4())
+        service, _ = make_service(tmp_path, device_id)
+        async def noop(_message):
+            return None
+        service.esp.send = noop
+        service.esp.boot_id = "vibration"
+        initial = bench_frame()
+        service.esp.last_telemetry = initial
+        payload = command(device_id, "pocket", "deposit")
+        service._start_local_operation(payload, {"workflow_id": str(uuid4())})
+        service.door_workflow.start(payload["id"], "pocket", "closed")
+        service.door_workflow.pulsing()
+        service.door_workflow.unlock_activated()
+        set_door(service, "pocket", "open")
+        for seq in (2, 3):
+            frame = bench_frame(seq=seq)
+            get(frame, "P-01")["bench_estimated_grams"] = 5.0
+            await service._observe_local_telemetry(frame)
+        set_door(service, "pocket", "closed")
+        for seq in (4, 5):
+            frame = bench_frame(seq=seq)
+            get(frame, "P-01")["bench_estimated_grams"] = 5.0
+            get(frame, "P-02")["bench_estimated_grams"] = 5.0
+            await service._observe_local_telemetry(frame)
+            assert not service._local_violations
+            assert service._local_completion_evidence(frame)[1] == "SENSOR_SETTLING"
+        for seq in (6, 7, 8):
+            frame = bench_frame(seq=seq)
+            get(frame, "P-01")["bench_estimated_grams"] = 5.0
+            await service._observe_local_telemetry(frame)
+        assert not service._local_violations
+        assert service._local_completion_evidence(frame)[1] is None
+    asyncio.run(run())
+
+
+def test_open_door_slow_placement_reaches_workflow_without_warning(tmp_path):
+    import asyncio
+    from uuid import uuid4
+    from test_direct_commands import make_service, command, set_door
+
+    async def run():
+        device_id = str(uuid4())
+        service, _ = make_service(tmp_path, device_id)
+        async def noop(_message):
+            return None
+        service.esp.send = noop
+        service.esp.boot_id = "slow-workflow"
+        service.esp.last_telemetry = bench_frame()
+        payload = command(device_id, "pocket", "deposit")
+        service._start_local_operation(payload, {"workflow_id": str(uuid4())})
+        service.door_workflow.start(payload["id"], "pocket", "closed")
+        service.door_workflow.pulsing()
+        service.door_workflow.unlock_activated()
+        set_door(service, "pocket", "open")
+        for seq in range(2, 20):
+            frame = bench_frame(seq=seq)
+            get(frame, "P-01")["bench_estimated_grams"] = min(4.5, (seq - 1) * 0.3)
+            await service._observe_local_telemetry(frame)
+        assert service._local_present["P-01"] is True
+        assert service._local_provisional
+        assert not service._local_violations
+    asyncio.run(run())
+
+
+def test_unrelated_open_door_drift_does_not_create_warning(tmp_path):
+    import asyncio
+    from uuid import uuid4
+    from test_direct_commands import make_service, command, set_door
+
+    async def run():
+        device_id = str(uuid4())
+        service, _ = make_service(tmp_path, device_id)
+        async def noop(_message):
+            return None
+        service.esp.send = noop
+        service.esp.boot_id = "drift-workflow"
+        service.esp.last_telemetry = bench_frame()
+        payload = command(device_id, "pocket", "deposit")
+        service._start_local_operation(payload, {"workflow_id": str(uuid4())})
+        service.door_workflow.start(payload["id"], "pocket", "closed")
+        service.door_workflow.pulsing()
+        service.door_workflow.unlock_activated()
+        set_door(service, "pocket", "open")
+        for seq in range(2, 103):
+            frame = bench_frame(seq=seq)
+            get(frame, "P-02")["bench_estimated_grams"] = (seq - 1) * 0.05
+            await service._observe_local_telemetry(frame)
+        assert not service._local_violations
+        assert service._local_present["P-02"] is False
+        assert get(service._simulated_telemetry(copy.deepcopy(frame)), "P-02")[
+            "movement_status"] == "ready"
     asyncio.run(run())
 
 
