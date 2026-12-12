@@ -20,14 +20,14 @@ export default function ItemLocationScreen() {
   const doorOpen = kiosk.hardwareOnline === true && kiosk.hardwareDoor === "open";
   const awaitingValidation = provisional && kiosk.hardwareOnline === true && kiosk.hardwareDoor === "closed";
   const switchDetail = kiosk.assignedPresent === null
-    ? `Waiting for live ${retrieval.slot_code} switch data`
-    : `${retrieval.slot_code} switch is ${kiosk.assignedPresent ? "HIGH — item present" : "LOW — item removed"}`;
+    ? `Waiting for ${retrieval.slot_code} weight movement data`
+    : `${retrieval.slot_code}: ${kiosk.assignedPresent ? "item removal not detected" : "item movement detected"}`;
   return <><FlowHeading flow="retrieve" current={3} title="Retrieve your item" subtitle={doorOpen ? `The ${section.toLowerCase()} door is unlocked. Lift your item from ${retrieval.slot_code}.` : `Your item is in ${retrieval.slot_code}. Wait for the door to open before lifting it.`} />
     <div className="kiosk-grid"><CompartmentMap slots={kiosk.slots} assignedCode={retrieval.slot_code} section={section} />
       <section className="kiosk-card flex flex-col p-4 sm:p-5"><span className="kiosk-pill w-fit">POSITION {retrieval.slot_code}</span>
         <div aria-hidden="true" className="mx-auto mt-2 flex h-18 items-center justify-center text-6xl text-[#149e93]">↑<span className="ml-1 text-5xl">▱</span></div>
         <h2 className="text-[clamp(20px,2.1vw,28px)] font-bold">{review ? "Retrieval needs attention" : synchronizing ? "Door secured — synchronizing record" : provisional ? "Item lifted. Close the door" : doorOpen ? "Lift only your item" : "Waiting for door unlock"}</h2><p className="text-sm text-[#53646c]">{review ? "Return any other item to its original position. SAULI will verify the cabinet before completing retrieval." : synchronizing ? "The Pi verified all sensors and locked the door locally. SAULI is recording the completed retrieval." : provisional ? "Close the door carefully. The Pi will verify every position locally before locking it." : doorOpen ? <>Remove <strong>{retrieval.item_summary}</strong> from {retrieval.slot_code}. SAULI will confirm the retrieval automatically.</> : "Wait for the door sensor to confirm the door is open."}</p>
-        {!provisional && !review && !synchronizing && <DoorUnlockNotice />}
+        {!provisional && !synchronizing && <DoorUnlockNotice />}
         <ol className="mt-3 grid gap-1 text-sm"><li><strong>1.</strong> Open the {section.toLowerCase()} door.</li><li><strong>2.</strong> Lift only your item from {retrieval.slot_code}.</li><li><strong>3.</strong> Close the door carefully.</li></ol>
         <div className="mt-auto"><SensorStatusCard title="Removal sensor active" detail={synchronizing ? `${switchDetail}; door output is LOW, synchronizing record` : awaitingValidation ? `${switchDetail}; local post-close verification in progress` : switchDetail} status={kiosk.assignedPresent === kiosk.expectedPresent && kiosk.assignedPresent !== null ? "success" : "waiting"} />
           {kiosk.hardwareOnline === false && <p role="status" className="mt-2 text-sm text-amber-800">The hardware connection is unavailable. Keep the item in place while SAULI reconnects.</p>}

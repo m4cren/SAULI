@@ -97,7 +97,7 @@ class FakeRepo:
     async def remove(self, paths):
         self.removed.extend(paths)
 
-    async def reserve_item(self, row, size, unit_id):
+    async def reserve_item(self, row, size, unit_id, device_id=None):
         if self.fail_insert:
             raise ServiceError("DATABASE_INSERT_FAILED", "Insert failed", 503)
         row = {**row, "unit_id": str(unit_id), "storage_size": size, "placement_status": "reserved"}

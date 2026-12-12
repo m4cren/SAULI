@@ -45,7 +45,7 @@ class DirectHardwareGateway:
             "workflow_id": str(workflow_id), "operation": operation,
             "door": action.removeprefix("pulse_"),
             "slot": authorization["assigned_slot"],
-            "expected_slots": authorization["expected_slots"],
+            "expected_slots": authorization.get("expected_slots"),
             "iat": now, "exp": now + self.settings.hardware_unlock_grant_ttl_seconds,
         }
         payload = self._encode(json.dumps(
@@ -88,7 +88,7 @@ class DirectHardwareGateway:
         expected_slots = claims.get("expected_slots")
         if (door not in {"pocket", "medium"} or not isinstance(slot, str)
                 or slot.startswith("P-") != (door == "pocket")
-                or not isinstance(expected_slots, list) or len(expected_slots) != 12):
+                or (expected_slots is not None and not isinstance(expected_slots, list))):
             raise ServiceError("INVALID_UNLOCK_GRANT", "The door authorization is invalid.", 403)
         self._used_grants = {
             key: value for key, value in self._used_grants.items()

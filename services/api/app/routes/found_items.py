@@ -22,6 +22,25 @@ log = logging.getLogger(__name__)
 Kiosk = Annotated[dict, Depends(get_kiosk_session)]
 
 
+async def dispatch_placement(request: Request, kiosk: dict, result: ConfirmedItemResponse) -> ConfirmedItemResponse:
+    if result.placement_status != "reserved":
+        return result
+    try:
+        delivered = await request.app.state.kiosks.enqueue_workflow_unlock(
+            kiosk, item_id=str(result.item_id), authorization=result.authorization)
+        return result.model_copy(update={"unlock_status": "queued" if delivered["status"] in
+            {"acked", "pending", "claimed"} else "unavailable", "unlock_grant": None})
+    except ServiceError as exc:
+        log.warning("Placement unlock rejected: %s", exc.code,
+                    extra={"item_id": str(result.item_id)})
+        return result.model_copy(update={"unlock_status": "unavailable",
+                                         "unlock_error_code": exc.code, "unlock_grant": None})
+    except Exception:
+        log.exception("Placement unlock transport failed")
+        return result.model_copy(update={"unlock_status": "unavailable",
+                                         "unlock_error_code": "HARDWARE_UNAVAILABLE", "unlock_grant": None})
+
+
 def location_notes(location: str, notes: str | None) -> tuple[str, str | None]:
     try:
         return normalize_location_notes(location, notes)
@@ -81,19 +100,7 @@ async def confirm_and_store(request: Request, kiosk: Kiosk, front_image: UploadF
         if not slot:
             raise ServiceError("STORAGE_STATE_CONFLICT", "The assigned position is unavailable. Please try again.", 409)
         result = confirmed(existing, slot)
-        if result.placement_status == "reserved":
-            try:
-                authorized = await request.app.state.kiosks.enqueue_workflow_unlock(
-                    kiosk, item_id=str(result.item_id),
-                    authorize_only=request.app.state.settings.hardware_transport == "direct")
-                if authorized.get("unlock_grant"):
-                    return result.model_copy(update={
-                        "unlock_status": "queued",
-                        "unlock_grant": authorized["unlock_grant"]})
-            except Exception:
-                log.warning("Stored item unlock unavailable", extra={"item_id": str(result.item_id)})
-                return result.model_copy(update={"unlock_status": "unavailable"})
-        return result
+        return await dispatch_placement(request, kiosk, result)
     await exact_image_pair(request)
     settings = request.app.state.settings
     front = await read_upload(front_image, "front", settings)
@@ -102,20 +109,10 @@ async def confirm_and_store(request: Request, kiosk: Kiosk, front_image: UploadF
         analysis = safe_analysis(strict_analysis_json(analysis_json))
     except (ValueError, TypeError) as exc:
         raise ServiceError("INVALID_ANALYSIS", "The item analysis is incomplete or invalid. Please analyze it again.", 422) from exc
-    result = await confirm_item(request.app.state.items, key, front, back, location, normalized_notes, analysis, storage_size, UUID(kiosk["unit_id"]))
-    if result.placement_status == "reserved":
-        try:
-            authorized = await request.app.state.kiosks.enqueue_workflow_unlock(
-                kiosk, item_id=str(result.item_id),
-                authorize_only=request.app.state.settings.hardware_transport == "direct")
-            if authorized.get("unlock_grant"):
-                return result.model_copy(update={
-                    "unlock_status": "queued",
-                    "unlock_grant": authorized["unlock_grant"]})
-        except Exception:
-            log.warning("Stored item unlock unavailable", extra={"item_id": str(result.item_id)})
-            return result.model_copy(update={"unlock_status": "unavailable"})
-    return result
+    result = await confirm_item(request.app.state.items, key, front, back, location,
+        normalized_notes, analysis, storage_size, UUID(kiosk["unit_id"]),
+        UUID(kiosk["id"]) if request.app.state.settings.hardware_transport == "direct" else None)
+    return await dispatch_placement(request, kiosk, result)
 
 
 @router.post("/{item_id}/request-unlock")

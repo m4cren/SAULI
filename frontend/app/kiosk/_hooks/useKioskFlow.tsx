@@ -263,31 +263,14 @@ function useKioskFlow() {
       clearImage("front"); clearImage("back");
       files.current = { front: null, back: null };
       setAnalysis(null);
-      let unlock = assigned.unlock_status;
-      let unlockError: string | null = null;
-      let unlockGrant = assigned.unlock_grant;
-      if (assigned.unlock_grant) {
-        try {
-          const delivered = await requestFoundUnlock(assigned.item_id, assigned.unlock_grant);
-          unlock = ["pending", "claimed", "acked"].includes(delivered.status) ? "queued" : "unavailable";
-          setUnlockGrantInvalid(false);
-        } catch (cause) {
-          unlock = "unavailable";
-          unlockError = cause instanceof SauliApiError && cause.code ? `${cause.message} (${cause.code})` : cause instanceof Error ? cause.message : "The door unlock request failed.";
-          if (cause instanceof SauliApiError && ["UNLOCK_GRANT_EXPIRED", "UNLOCK_GRANT_REPLAYED", "HARDWARE_NOT_READY", "SENSOR_STATE_MISMATCH", "HX711_SENSOR_NOT_READY", "DOOR_NOT_CLOSED", "DOOR_WORKFLOW_BUSY"].includes(cause.code ?? "")) {
-            unlockGrant = null;
-            setUnlockGrantInvalid(true);
-          }
-        }
-      }
-      setUnlockStatus(unlock);
-      setUnlockError(unlockError);
-      dispatch({ type: "FOUND_CONFIRMED", assignment: {
-        ...assigned, unlock_status: unlock, unlock_grant: unlockGrant,
-      } });
+      setUnlockStatus(assigned.unlock_status);
+      setUnlockError(assigned.unlock_error_code ? `Door unlock failed (${assigned.unlock_error_code}).` : null);
+      setUnlockGrantInvalid(false);
+      dispatch({ type: "FOUND_CONFIRMED", assignment: assigned });
     } catch (error) {
       if (error instanceof SauliApiError && error.code === "NO_AVAILABLE_STORAGE_SLOT") dispatch({ type: "NO_SLOTS", size: error.requestedSize ?? state.storageSize });
-      else dispatch({ type: "SET_ERROR", message: error instanceof Error ? error.message : "The item could not be saved." });
+      else dispatch({ type: "SET_ERROR", message: error instanceof SauliApiError && error.code
+        ? `${error.message} (${error.code})` : error instanceof Error ? error.message : "The item could not be saved." });
     } finally { confirmInFlight.current = false; setBusy(false); }
   }
 
@@ -315,30 +298,13 @@ function useKioskFlow() {
       const retrieval = await validateRetrievalQr(payload);
       clearImage("qr");
       qrFile.current = null;
-      let unlock = retrieval.unlock_status;
-      let unlockError: string | null = null;
-      let unlockGrant = retrieval.unlock_grant;
-      if (retrieval.unlock_grant) {
-        try {
-          const delivered = await requestRetrievalUnlock(retrieval.id, retrieval.unlock_grant);
-          unlock = ["pending", "claimed", "acked"].includes(delivered.status) ? "queued" : "unavailable";
-          setUnlockGrantInvalid(false);
-        } catch (cause) {
-          unlock = "unavailable";
-          unlockError = cause instanceof SauliApiError && cause.code ? `${cause.message} (${cause.code})` : cause instanceof Error ? cause.message : "The door unlock request failed.";
-          if (cause instanceof SauliApiError && ["UNLOCK_GRANT_EXPIRED", "UNLOCK_GRANT_REPLAYED", "HARDWARE_NOT_READY", "SENSOR_STATE_MISMATCH", "HX711_SENSOR_NOT_READY", "DOOR_NOT_CLOSED", "DOOR_WORKFLOW_BUSY"].includes(cause.code ?? "")) {
-            unlockGrant = null;
-            setUnlockGrantInvalid(true);
-          }
-        }
-      }
-      setUnlockStatus(unlock);
-      setUnlockError(unlockError);
-      dispatch({ type: "QR_VALID", retrieval: {
-        ...retrieval, unlock_status: unlock, unlock_grant: unlockGrant,
-      } });
+      setUnlockStatus(retrieval.unlock_status);
+      setUnlockError(retrieval.unlock_error_code ? `Door unlock failed (${retrieval.unlock_error_code}).` : null);
+      setUnlockGrantInvalid(false);
+      dispatch({ type: "QR_VALID", retrieval });
     } catch (cause) {
-      dispatch({ type: "QR_INVALID", message: cause instanceof Error ? cause.message : "The QR could not be verified.",
+      dispatch({ type: "QR_INVALID", message: cause instanceof SauliApiError && cause.code
+        ? `${cause.message} (${cause.code})` : cause instanceof Error ? cause.message : "The QR could not be verified.",
         code: cause instanceof SauliApiError ? cause.code : undefined });
     } finally { retrievalInFlight.current = false; setBusy(false); }
   }

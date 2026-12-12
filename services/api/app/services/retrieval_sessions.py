@@ -71,14 +71,17 @@ async def replace(repo, settings, session_id: UUID, user_id: UUID) -> dict:
     return {**row, "raw_token": raw, "qr_payload": qr_payload(raw)}
 
 
-async def validate(repo, settings, payload: str, unit_id: UUID) -> dict:
+async def validate(repo, settings, payload: str, unit_id: UUID,
+                   device_id: UUID | None = None) -> dict:
     raw = parse_qr_payload(payload)
     action = new_token()
-    row = checked(
-        await repo.validate_retrieval(
-            token_hash(raw, pepper(settings)), token_hash(action, pepper(settings)), unit_id
-        )
-    )
+    raw_hash = token_hash(raw, pepper(settings))
+    action_hash = token_hash(action, pepper(settings))
+    if device_id:
+        row = await repo.validate_retrieval(raw_hash, action_hash, unit_id, device_id)
+    else:
+        row = await repo.validate_retrieval(raw_hash, action_hash, unit_id)
+    row = checked(row)
     return {**row, "action_token": action}
 
 

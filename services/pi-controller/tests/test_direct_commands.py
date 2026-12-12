@@ -258,6 +258,21 @@ def test_direct_unlock_ignores_sensor_telemetry(tmp_path, condition, door, opera
     assert not service.gpio.outputs[f"{other}_solenoid"]
 
 
+def test_missing_monitoring_baseline_does_not_veto_gpio(tmp_path):
+    device_id = str(uuid4())
+    service, _settings = make_service(tmp_path, device_id)
+    service.esp.serial = None
+    service.esp.last_telemetry = None
+    payload = command(device_id, "pocket")
+    payload["expected_slots"] = None
+    payload = rewrite_grant(payload, expected_slots=None)
+    result = asyncio.run(service.execute_direct_command(payload))
+    assert result["status"] == "acked"
+    assert service.gpio.outputs["pocket_solenoid"] is True
+    assert service.snapshot()["hx711_monitor_error"] == "sensor_baseline_incomplete"
+    assert service.snapshot()["local_warning"]["monitoring"] is True
+
+
 @pytest.mark.parametrize(
     "mutation,expected_code",
     [

@@ -29,7 +29,8 @@ def normalized_search_document(analysis: FoundItemAnalysis, location: str, notes
 
 
 async def confirm_item(repo, key: UUID, front: ImageData, back: ImageData, location: str, notes: str | None,
-                       analysis: FoundItemAnalysis, storage_size: str, unit_id: UUID) -> ConfirmedItemResponse:
+                       analysis: FoundItemAnalysis, storage_size: str, unit_id: UUID,
+                       device_id: UUID | None = None) -> ConfirmedItemResponse:
     if not analysis.views_consistent:
         raise ServiceError("VIEW_MISMATCH", "Retake the photos before storing this item.", 422)
     if storage_size not in ("pocket", "medium"):
@@ -68,8 +69,12 @@ async def confirm_item(repo, key: UUID, front: ImageData, back: ImageData, locat
             "search_document": normalized_search_document(analysis, location, notes),
             "front_image_path": front_path, "back_image_path": back_path,
         }
-        assigned = await repo.reserve_item(row, storage_size, unit_id)
-        return confirmed(assigned["item"], assigned["slot"])
+        if device_id:
+            assigned = await repo.reserve_item(row, storage_size, unit_id, device_id)
+        else:
+            assigned = await repo.reserve_item(row, storage_size, unit_id)
+        return confirmed(assigned["item"], assigned["slot"]).model_copy(
+            update={"authorization": assigned.get("authorization")})
     except Exception as exc:
         if isinstance(exc, ServiceError) and exc.code == "DATABASE_INSERT_FAILED":
             prior = await repo.find_by_key(key)

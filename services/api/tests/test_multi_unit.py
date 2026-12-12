@@ -179,7 +179,7 @@ def test_qr_validation_uses_authenticated_kiosk_unit():
         def __init__(self):
             self.checked_unit = None
 
-        async def validate_retrieval(self, digest, action_digest, unit_id):
+        async def validate_retrieval(self, digest, action_digest, unit_id, device_id=None):
             self.checked_unit = unit_id
             return {"error": "INVALID_RETRIEVAL_TOKEN"}
 

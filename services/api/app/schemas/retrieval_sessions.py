@@ -69,6 +69,7 @@ class ValidatedRetrievalResponse(RetrievalModel):
     action_token: str
     unlock_status: Literal["queued", "unavailable"] = "queued"
     unlock_grant: str | None = Field(default=None, max_length=8192)
+    unlock_error_code: str | None = None
 
 
 class SimulatedRetrievalResponse(RetrievalModel):

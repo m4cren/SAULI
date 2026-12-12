@@ -127,7 +127,7 @@ class RetrievalRepo:
             for key in ("id", "status", "issued_at", "expires_at", "item_summary")
         }
 
-    async def validate_retrieval(self, digest, action_hash, unit_id):
+    async def validate_retrieval(self, digest, action_hash, unit_id, device_id=None):
         assert unit_id == TEST_UNIT_ID
         row = next(
             (item for item in self.sessions.values() if item["token_hash"] == digest),

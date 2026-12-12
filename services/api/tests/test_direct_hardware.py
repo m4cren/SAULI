@@ -167,6 +167,49 @@ def test_previously_authorized_grant_unlocks_without_supabase_round_trip():
                       "code": "unlock_held", "unlock_grant": issued_grant}
 
 
+def test_atomic_reservation_authorization_dispatches_without_another_rpc_or_state_read():
+    device_id, unit_id, item_id, command_id = (str(uuid4()) for _ in range(4))
+    calls = []
+    authorization = {"command_id": command_id, "action": "pulse_pocket",
+                     "assigned_slot": "P-01", "expected_slots": []}
+
+    class Hardware:
+        def issue_unlock_grant(self, _device, incoming, **_context):
+            assert incoming == authorization
+            calls.append("sign")
+            return "signed-grant"
+
+        async def command_from_grant(self, _device, grant, **_context):
+            assert grant == "signed-grant"
+            calls.append("pi-command")
+            return {"id": command_id, "status": "acked", "code": "unlock_held"}
+
+        async def state(self, _device_id):
+            raise AssertionError("No Pi preflight after authorization")
+
+    repository = SupabaseKioskRepository(None, hardware=Hardware(), hardware_transport="direct")
+
+    async def forbidden_rpc(name, _params):
+        raise AssertionError(f"No Supabase RPC after authorization: {name}")
+
+    repository.rpc = forbidden_rpc
+    result = asyncio.run(repository.enqueue_workflow_unlock(
+        {"id": device_id, "unit_id": unit_id}, item_id=item_id,
+        authorization=authorization))
+    assert result["status"] == "acked"
+    assert calls == ["sign", "pi-command"]
+
+
+def test_atomic_unlock_migration_combines_business_transition_and_authorization():
+    migration = (Path(__file__).resolve().parents[3] /
+        "supabase/migrations/202612120003_sauli_atomic_unlock_dispatch.sql").read_text()
+    assert "sauli_reserve_and_authorize_unlock" in migration
+    assert "sauli_validate_and_authorize_retrieval" in migration
+    assert "v_result := public.reserve_sauli_storage_slot" in migration
+    assert "v_result := public.sauli_validate_unit_retrieval" in migration
+    assert "v_slot_count <> 12" not in migration
+
+
 def test_gpio_ack_returns_without_waiting_for_supabase_reconciliation():
     device_id, unit_id, workflow_id, command_id = (str(uuid4()) for _ in range(4))
     issued_grant = "signed-grant." + "x" * 100
@@ -246,9 +289,9 @@ def test_original_review_409_recovers_only_after_authenticated_pi_reconciliation
                      "sauli_authorize_workflow_unlock"]
 
 
-def test_old_timeout_command_is_rearmed_with_a_new_id_instead_of_replayed():
-    device_id, unit_id, workflow_id, old_command_id, new_command_id = (
-        str(uuid4()) for _ in range(5))
+def test_normal_authorization_does_not_probe_pi_or_rearm_timeout():
+    device_id, unit_id, workflow_id, old_command_id = (
+        str(uuid4()) for _ in range(4))
     signed = "signed-grant." + "x" * 100
     calls = []
 
@@ -261,40 +304,28 @@ def test_old_timeout_command_is_rearmed_with_a_new_id_instead_of_replayed():
             }}
 
         def issue_unlock_grant(self, _device, authorization, **_context):
-            assert authorization["command_id"] == new_command_id
+            assert authorization["command_id"] == old_command_id
             return signed
 
     repository = SupabaseKioskRepository(
         None, hardware=Hardware(), hardware_transport="direct")
-    authorizations = iter([
-        {
-            "command_id": old_command_id, "status": "authorized",
-            "action": "pulse_pocket", "assigned_slot": "P-01",
-            "expected_slots": [],
-        },
-        {
-            "command_id": new_command_id, "status": "authorized",
-            "action": "pulse_pocket", "assigned_slot": "P-01",
-            "expected_slots": [],
-        },
-    ])
+    authorization = {"command_id": old_command_id, "status": "authorized",
+                     "action": "pulse_pocket", "assigned_slot": "P-01",
+                     "expected_slots": []}
 
     async def rpc(name, _params):
         calls.append(name)
         if name == "sauli_authorize_workflow_unlock":
-            return next(authorizations)
-        assert name == "sauli_recover_direct_unopened_workflow"
-        return {"status": "recovered", "resolution_id": str(uuid4())}
+            return authorization
+        raise AssertionError("Normal unlock must not invoke recovery")
 
     repository.rpc = rpc
     result = asyncio.run(repository.enqueue_workflow_unlock(
         {"id": device_id, "unit_id": unit_id}, item_id=workflow_id,
         authorize_only=True))
-    assert result["command_id"] == new_command_id
+    assert result["command_id"] == old_command_id
     assert result["unlock_grant"] == signed
-    assert calls == ["sauli_authorize_workflow_unlock", "authenticated_pi_state",
-                     "sauli_recover_direct_unopened_workflow",
-                     "sauli_authorize_workflow_unlock"]
+    assert calls == ["sauli_authorize_workflow_unlock"]
 
 
 def test_faulted_workflow_stays_blocked_when_authenticated_recovery_is_unsafe():

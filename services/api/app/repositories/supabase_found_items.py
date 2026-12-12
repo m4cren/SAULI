@@ -92,10 +92,15 @@ class SupabaseFoundItemRepository:
             log.exception("Found item database insert failed")
             raise ServiceError("DATABASE_INSERT_FAILED", "The item could not be saved. Please try again.", 503) from exc
 
-    async def reserve_item(self, row: dict, size: str, unit_id: UUID) -> dict:
+    async def reserve_item(self, row: dict, size: str, unit_id: UUID,
+                           device_id: UUID | None = None) -> dict:
         try:
             client = self.require()
-            result = await run_in_threadpool(lambda: client.rpc("reserve_sauli_storage_slot", {"p_item": row, "p_size": size, "p_unit_id": str(unit_id)}).execute())
+            name = "sauli_reserve_and_authorize_unlock" if device_id else "reserve_sauli_storage_slot"
+            params = {"p_item": row, "p_size": size, "p_unit_id": str(unit_id)}
+            if device_id:
+                params["p_device_id"] = str(device_id)
+            result = await run_in_threadpool(lambda: client.rpc(name, params).execute())
             return result.data
         except Exception as exc:
             if "NO_AVAILABLE_STORAGE_SLOT" in str(exc):
@@ -103,6 +108,9 @@ class SupabaseFoundItemRepository:
                                    {"requested_size": size}) from exc
             if "INVALID_STORAGE_SIZE" in str(exc):
                 raise ServiceError("INVALID_STORAGE_SIZE", "Choose a supported storage size.", 422) from exc
+            for code in ("WORKFLOW_NOT_READY", "WORKFLOW_BUSY", "WORKFLOW_REQUIRES_REVIEW", "HARDWARE_NOT_READY"):
+                if code in str(exc):
+                    raise ServiceError(code, "The cabinet is not ready to authorize this item.", 409) from exc
             log.exception("Atomic storage assignment failed")
             raise ServiceError("DATABASE_INSERT_FAILED", "The item could not be assigned. Please try again.", 503) from exc
 
@@ -471,9 +479,21 @@ class SupabaseFoundItemRepository:
         return await self.retrieval_rpc("sauli_replace_retrieval", {"p_session_id": str(session_id),
             "p_user_id": str(user_id), "p_token_hash": digest, "p_ttl_minutes": ttl_minutes})
 
-    async def validate_retrieval(self, digest: str, action_digest: str, unit_id: UUID) -> dict:
-        return await self.retrieval_rpc("sauli_validate_unit_retrieval", {"p_token_hash": digest,
-            "p_action_hash": action_digest, "p_unit_id": str(unit_id)})
+    async def validate_retrieval(self, digest: str, action_digest: str, unit_id: UUID,
+                                 device_id: UUID | None = None) -> dict:
+        name = "sauli_validate_and_authorize_retrieval" if device_id else "sauli_validate_unit_retrieval"
+        params = {"p_token_hash": digest, "p_action_hash": action_digest,
+                  "p_unit_id": str(unit_id)}
+        if device_id:
+            params["p_device_id"] = str(device_id)
+        try:
+            return await self.retrieval_rpc(name, params)
+        except ServiceError as exc:
+            cause = str(exc.__cause__ or exc)
+            for code in ("WORKFLOW_NOT_READY", "WORKFLOW_BUSY", "WORKFLOW_REQUIRES_REVIEW", "HARDWARE_NOT_READY"):
+                if code in cause:
+                    raise ServiceError(code, "The cabinet is not ready to authorize retrieval.", 409) from exc
+            raise
 
     async def simulate_retrieval(self, session_id: UUID, action_digest: str, event: str, unit_id: UUID) -> dict:
         return await self.retrieval_rpc("sauli_simulate_unit_retrieval", {"p_session_id": str(session_id),

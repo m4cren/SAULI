@@ -58,17 +58,24 @@ async def create_session(
 async def validate_qr(request: Request, payload: ValidateQrRequest,
                       kiosk: Annotated[dict, Depends(get_kiosk_session)]):
     result = await validate(
-        request.app.state.items, request.app.state.settings, payload.qr_payload, UUID(kiosk["unit_id"])
-    )
+        request.app.state.items, request.app.state.settings, payload.qr_payload,
+        UUID(kiosk["unit_id"]),
+        UUID(kiosk["id"]) if request.app.state.settings.hardware_transport == "direct" else None)
+    authorization = result.pop("authorization", None)
     try:
-        authorized = await request.app.state.kiosks.enqueue_workflow_unlock(
-            kiosk, session_id=str(result["id"]),
-            authorize_only=request.app.state.settings.hardware_transport == "direct")
-        return {**result, "unlock_status": "queued",
-                "unlock_grant": authorized.get("unlock_grant")}
+        delivered = await request.app.state.kiosks.enqueue_workflow_unlock(
+            kiosk, session_id=str(result["id"]), authorization=authorization)
+        return {**result, "unlock_status": "queued" if delivered["status"] in
+                {"acked", "pending", "claimed"} else "unavailable", "unlock_grant": None}
+    except ServiceError as exc:
+        log.warning("Retrieval unlock rejected: %s", exc.code,
+                    extra={"session_id": str(result["id"])})
+        return {**result, "unlock_status": "unavailable", "unlock_grant": None,
+                "unlock_error_code": exc.code}
     except Exception:
-        log.warning("Validated retrieval unlock unavailable", extra={"session_id": str(result["id"])})
-        return {**result, "unlock_status": "unavailable"}
+        log.exception("Retrieval unlock transport failed")
+        return {**result, "unlock_status": "unavailable", "unlock_grant": None,
+                "unlock_error_code": "HARDWARE_UNAVAILABLE"}
 
 
 @router.post("/{session_id}/request-unlock")

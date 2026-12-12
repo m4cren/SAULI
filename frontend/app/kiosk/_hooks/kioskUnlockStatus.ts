@@ -4,7 +4,7 @@ export type KioskUnlockStatus = "queued" | "unavailable" | null;
 
 export function hardwareWorkflowError(workflow: HardwareWorkflow): string | null {
   if (workflow.phase === "requires_review") {
-    return "Final verification failed. Keep the door closed and ask SAULI staff to review the cabinet.";
+    return "Door workflow requires staff review. Keep the door closed and ask SAULI staff to check the cabinet.";
   }
   if (!workflow.finalization_error) return null;
   if (workflow.finalization_error === "SYNCHRONIZATION_PENDING"

@@ -445,15 +445,14 @@ def test_masked_slot_cannot_be_authorized_as_target(tmp_path, disabled):
         service._validate_direct_unlock(payload, door)
 
 
-def test_disabled_occupied_expectation_is_rejected(tmp_path):
+def test_unrelated_occupancy_does_not_block_authorized_door(tmp_path):
     from uuid import uuid4
     from test_direct_commands import make_service, command
     service, settings = make_service(tmp_path, str(uuid4()))
     service.esp.last_telemetry = bench_frame()
     payload = command(settings["device_id"], "medium")
     next(row for row in payload["expected_slots"] if row["code"] == "P-08")["present"] = True
-    with pytest.raises(ValueError, match="hardware_not_ready"):
-        service._validate_direct_unlock(payload, "medium")
+    service._validate_direct_unlock(payload, "medium")
 
 
 def test_unexpected_extra_mask_is_not_approved():

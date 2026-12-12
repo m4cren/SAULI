@@ -161,7 +161,7 @@ def test_full_section_uses_stable_409_error_and_requested_size():
         async def find_by_key(self, _key): return None
         async def upload(self, *_args): pass
         async def remove(self, _paths): pass
-        async def reserve_item(self, _row, size, _unit_id):
+        async def reserve_item(self, _row, size, _unit_id, device_id=None):
             raise ServiceError("NO_AVAILABLE_STORAGE_SLOT", "The section is full.", 409, {"requested_size": size})
 
     app.state.items = FullRepo()

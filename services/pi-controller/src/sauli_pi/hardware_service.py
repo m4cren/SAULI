@@ -490,15 +490,13 @@ class HardwareService:
             raise ValueError("unlock_grant_expired")
         expected_rows = row.get("expected_slots")
         assigned = row.get("assigned_slot")
-        operation = "retrieval" if next(
-            (entry["present"] for entry in expected_rows or []
-             if entry.get("code") == assigned), False) else "deposit"
+        operation = claims.get("operation")
         expires = datetime.fromisoformat(row["expires_at"].replace("Z", "+00:00"))
         if (claims["jti"] != str(row.get("id"))
                 or claims["device_id"] != str(self.settings.get("device_id"))
                 or claims.get("door") != door
                 or claims.get("slot") != assigned
-                or claims.get("operation") != operation
+                or operation not in {"deposit", "retrieval"}
                 or claims.get("expected_slots") != expected_rows
                 or abs(expires.timestamp() - claims["exp"]) > 1):
             raise ValueError("unlock_grant_claim_mismatch")
@@ -507,23 +505,14 @@ class HardwareService:
     def _validate_direct_unlock(self, row: dict, door: str) -> None:
         if not self.ready:
             raise ValueError("hardware_not_ready")
-        expected_rows = row.get("expected_slots")
         assigned_slot = row.get("assigned_slot")
         if (not isinstance(assigned_slot, str)
                 or (door == "pocket" and not assigned_slot.startswith("P-"))
                 or (door == "medium" and not assigned_slot.startswith("M-"))):
             raise ValueError("hardware_not_ready")
-        if not isinstance(expected_rows, list) or len(expected_rows) != 12:
-            raise ValueError("hardware_not_ready")
-        expected = {entry.get("code"): entry.get("present") for entry in expected_rows
-                    if isinstance(entry, dict)}
-        if set(expected) != PRESENCE_SLOTS or any(type(value) is not bool
-                                                   for value in expected.values()):
-            raise ValueError("hardware_not_ready")
-        # The bench deployment has four deliberately unavailable positions.
-        # This is assignment policy, not a live sensor/readiness check.
-        if assigned_slot in BENCH_DISABLED_SLOTS or any(
-                expected[code] for code in BENCH_DISABLED_SLOTS):
+        # The four physically isolated bench positions must never be targeted.
+        # Other slots' database occupancy is monitoring data, not a GPIO gate.
+        if assigned_slot in BENCH_DISABLED_SLOTS:
             raise ValueError("hardware_not_ready")
         # ESP connection, sensor mode, freshness, readiness, tare, faults and
         # occupancy are NEVER prerequisites for an authorized GPIO unlock.
@@ -537,8 +526,14 @@ class HardwareService:
             raise ValueError("door_workflow_busy")
 
     def _start_local_operation(self, row: dict, claims: dict | None = None) -> None:
-        expected = {entry["code"]: entry["present"] for entry in row["expected_slots"]}
         assigned = row["assigned_slot"]
+        expected = {entry["code"]: entry["present"] for entry in
+                    (row.get("expected_slots") or []) if isinstance(entry, dict)
+                    and isinstance(entry.get("code"), str)
+                    and type(entry.get("present")) is bool}
+        baseline_complete = set(expected) == PRESENCE_SLOTS
+        if assigned not in expected:
+            expected[assigned] = claims is not None and claims.get("operation") == "retrieval"
         initial_present = expected[assigned]
         self._local_operation = {
             "command_id": str(row["id"]),
@@ -555,7 +550,7 @@ class HardwareService:
             "close_boot_id": None,
         }
         self._hx_session = None
-        self._hx_monitor_error = None
+        self._hx_monitor_error = None if baseline_complete else "sensor_baseline_incomplete"
         current = self.esp.last_telemetry or {}
         if current.get("sensor_mode") == "hx711":
             try:
@@ -567,7 +562,7 @@ class HardwareService:
                 log_event("hx711_monitor_unavailable", reason=self._hx_monitor_error,
                           error_type=type(exc).__name__)
 
-        self._local_present = expected.copy()
+        self._local_present = expected.copy() if baseline_complete else {}
         self._simulated_presence = (expected.copy()
             if self.settings.get("sensor_simulation_enabled", False) else {})
         self._simulated_wrong_lifts.clear()
@@ -825,6 +820,8 @@ class HardwareService:
         operation = self._local_operation
         if operation is None or operation.get("phase") != "door_closed":
             return None, "LOCAL_WORKFLOW_NOT_CLOSED"
+        if set(operation["expected"]) != PRESENCE_SLOTS:
+            return None, "SENSOR_DATA_INCOMPLETE"
         door = operation["door"]
         door_state = self.gpio.doors[door].snapshot()
         if door_state["door"] != "closed" or door_state["raw_level"] is None:
@@ -1151,22 +1148,33 @@ class HardwareService:
                 raise ValueError("test_channel_not_allowed")
             self.door_workflow.start(
                 command_id, door, self.gpio.doors[door].snapshot()["door"])
-            if row.get("transport") == "direct":
-                self._start_local_operation(row, grant_claims)
             self._last_unlock["status"] = "accepted"
             self._last_unlock["accepted_at"] = datetime.now(UTC).isoformat()
             self.event("command_accepted", command_id)
             log_event("command_accepted", command_id=command_id, door=door)
             self.door_workflow.pulsing()
             self.gpio.activate_solenoid(door)
+            self._last_unlock["activated_at"] = datetime.now(UTC).isoformat()
+            self._unlock_chime_until = time.monotonic() + 0.65
+            self._set_buzzer(bool(self._local_violations))
+            if row.get("transport") == "direct":
+                try:
+                    self._start_local_operation(row, grant_claims)
+                except Exception as exc:
+                    # Monitoring may be unavailable; the signed physical
+                    # command has already succeeded and remains held safely.
+                    self._local_operation = None
+                    self._local_present = {}
+                    self._local_violations = {}
+                    self._hx_session = None
+                    self._hx_monitor_error = "monitor_initialization_failed"
+                    log_event("hx711_monitor_unavailable", reason=self._hx_monitor_error,
+                              error_type=type(exc).__name__)
             # Acknowledge the *solenoid unlock*, immediately after successful
             # activation. Waiting for a reed-open transition delays the beep
             # and fails when the user has not yet opened the door.
-            self._unlock_chime_until = time.monotonic() + 0.65
-            self._set_buzzer(bool(self._local_violations))
             if self._local_operation is not None:
                 self._local_operation["phase"] = "unlocked"
-            self._last_unlock["activated_at"] = datetime.now(UTC).isoformat()
             self.event("output_activated", command_id)
             log_event("solenoid_hold", command_id=command_id, door=door,
                       gpio=GPIOController.OUTPUTS[f"{door}_solenoid"], state="activated")

@@ -311,7 +311,8 @@ class SupabaseKioskRepository:
                                       item_id: str | None = None,
                                       session_id: str | None = None,
                                       grant: str | None = None,
-                                      authorize_only: bool = False) -> dict:
+                                       authorize_only: bool = False,
+                                       authorization: dict | None = None) -> dict:
         if self.hardware_transport == "legacy":
             result = await self.rpc("sauli_queue_workflow_unlock", {
                 "p_device_id": device["id"], "p_item_id": item_id,
@@ -330,8 +331,7 @@ class SupabaseKioskRepository:
         operation = "deposit" if item_id else "retrieval"
         if workflow_id is None or (item_id is None) == (session_id is None):
             raise ServiceError("INVALID_WORKFLOW", "Select one authorized workflow.", 422)
-        authorization = None
-        if grant is None:
+        if grant is None and authorization is None:
             authorization_params = {
                 "p_device_id": device["id"], "p_item_id": item_id,
                 "p_session_id": session_id,
@@ -341,19 +341,8 @@ class SupabaseKioskRepository:
             recovery_snapshot = None
             recovery_required = (isinstance(authorization, dict)
                                  and authorization.get("error") == "WORKFLOW_REQUIRES_REVIEW")
-            if isinstance(authorization, dict) and not authorization.get("error"):
-                recovery_snapshot = await self.hardware.state(device["id"])
-                workflow = recovery_snapshot.get("door_workflow") or {}
-                recovery_required = (
-                    workflow.get("phase") == "fault"
-                    and workflow.get("fault") == "door_open_timeout"
-                    and workflow.get("command_id") == str(authorization.get("command_id"))
-                ) or any(
-                    isinstance(row, dict)
-                    and row.get("id") == str(authorization.get("command_id"))
-                    and row.get("code") in {"hx711_sensor_not_ready", "sensor_state_mismatch", "hardware_not_ready"}
-                    for row in recovery_snapshot.get("pre_activation_hx711_rejections", [])
-                )
+            # Normal authorization never waits on a Pi state read. Recovery
+            # probes the Pi only after the database explicitly reports review.
             if recovery_required:
                 # The only automatic recovery is an unopened legacy timeout.
                 # State comes from the authenticated private Pi endpoint and
@@ -398,6 +387,11 @@ class SupabaseKioskRepository:
             if authorize_only:
                 return {"command_id": authorization["command_id"],
                         "status": "authorized", "unlock_grant": grant}
+        if grant is None:
+            if not isinstance(authorization, dict) or authorization.get("error"):
+                raise ServiceError("INVALID_WORKFLOW", "Unlock authorization is missing.", 422)
+            grant = self.hardware.issue_unlock_grant(
+                device, authorization, workflow_id=workflow_id, operation=operation)
         response = await self.hardware.command_from_grant(
             device, grant, workflow_id=workflow_id, operation=operation)
         if response.get("status") != "acked":

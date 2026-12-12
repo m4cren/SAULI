@@ -42,7 +42,7 @@ export interface FoundItemAnalysis {
 }
 
 export interface AnalysisResponse { analysis: FoundItemAnalysis; found_location: string; notes: string | null; summary: string; model: string }
-export interface ConfirmedItem { item_id: string; status: "available"; summary: string; found_location: string; found_at: string; storage_size: StorageSize; slot_code: string; section: string; slot_status: "reserved" | "occupied"; placement_status: "reserved" | "placed"; unlock_status: "queued" | "unavailable"; unlock_grant: string | null }
+export interface ConfirmedItem { item_id: string; status: "available"; summary: string; found_location: string; found_at: string; storage_size: StorageSize; slot_code: string; section: string; slot_status: "reserved" | "occupied"; placement_status: "reserved" | "placed"; unlock_status: "queued" | "unavailable"; unlock_grant: string | null; unlock_error_code?: string | null }
 export interface StorageSlot { id: string; unit_id: string; code: string; size_class: StorageSize; ordinal: number; status: SlotStatus; is_active: boolean; current_found_item_id: string | null; item_summary: string | null; reserved_at: string | null; occupied_at: string | null; updated_at: string }
 export interface KioskDevice { id: string; unit_id: string; device_code: string; hostname: string | null; hardware_type: string | null; status: "pending" | "active" | "revoked"; last_seen_at: string | null }
 export interface SauliUnit { id: string; unit_code: string; display_name: string; campus_code: string; campus_name: string; building_name: string; floor: string | null; location_description: string | null; status: "provisioning" | "active" | "maintenance" | "inactive" | "retired"; capacity: { total: number; available: number; reserved: number; occupied: number; out_of_service: number }; devices: KioskDevice[] }
@@ -58,7 +58,7 @@ export type RetrievalStatus = "issued" | "validated" | "completed" | "expired" |
 export interface RetrievalUnitLocation { unit_code: string; display_name: string; campus_name: string; building_name: string; floor: string | null; location_description: string | null }
 export interface IssuedRetrieval { id: string; raw_token: string; qr_payload: string; issued_at: string; expires_at: string; status: RetrievalStatus; item_summary: string; unit: RetrievalUnitLocation | null }
 export interface RetrievalSessionStatus { id: string; status: RetrievalStatus; issued_at: string; expires_at: string; item_summary: string; unit: RetrievalUnitLocation | null; validated_at: string | null; completed_at: string | null; slot_code: string | null; section: StorageSize | null; wrong_item_out: boolean; retriever: string | null; can_replace: boolean; completed: boolean }
-export interface ValidatedRetrieval { id: string; status: "validated"; item_summary: string; slot_code: string; section: StorageSize; slot_status: "occupied"; action_token: string; unlock_status: "queued" | "unavailable"; unlock_grant: string | null }
+export interface ValidatedRetrieval { id: string; status: "validated"; item_summary: string; slot_code: string; section: StorageSize; slot_status: "occupied"; action_token: string; unlock_status: "queued" | "unavailable"; unlock_grant: string | null; unlock_error_code?: string | null }
 export interface SimulatedRetrieval { id: string; status: "validated" | "completed"; wrong_item_out: boolean; completed_at: string | null }
 export interface HardwareWorkflow {
   placement_status: "reserved" | "placed" | null;
