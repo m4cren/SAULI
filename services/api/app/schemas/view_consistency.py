@@ -20,5 +20,12 @@ class ViewConsistency(BaseModel):
 
     @property
     def is_reliably_same(self) -> bool:
-        unique_matches = {feature.casefold() for feature in self.matching_features}
-        return self.verdict == "same" and len(unique_matches) >= 2 and not self.conflicting_features
+        # Repeated perspectives can show one (or no separately listed)
+        # distinctive match. Require visible observations of both items and
+        # an affirmative verdict without concrete conflicting evidence.
+        return (
+            self.verdict == "same"
+            and bool(self.image_1_features)
+            and bool(self.image_2_features)
+            and not self.conflicting_features
+        )

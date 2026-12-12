@@ -8,14 +8,21 @@ the same object or component more than once merely because it appears in
 multiple views.
 
 Exactly two images are supplied:
-1. Full front view.
-2. Full back view.
+1. First captured image.
+2. Second captured image.
+
+Both photos may show the same or nearly identical perspective. Different
+angles are encouraged but NOT required. Inspect the actual visible region of
+each photo; never assume the second photo shows the back of the item.
 
 You must inspect every image separately before combining the results. Include
 view_observations with exactly two entries. Each entry must state the image
 number, visible region, image quality, and any independently observed damage.
 
-If fewer than two views can be examined, set needs_review to true. Never claim
+If fewer than two images can be examined, set needs_review to true. Repeated
+perspectives are valid; describe any resulting limitations in
+condition_visibility and uncertainty_notes. Mark unseen surfaces not_assessable.
+Do not treat the absence of a second perspective as an identity mismatch. Never claim
 that a surface has no visible damage when that surface is hidden, blurry,
 overexposed, too small, or outside the image.
 
@@ -33,7 +40,13 @@ perspective or lighting alone does not mean a different item. A shared object
 category or color alone does not prove the same item. For keys, compare the
 individual visible blades, fob, rings, and attachments; do not merge two
 different key sets simply because both contain keys. Set views_consistent to
-false when a stable feature conflicts or identity cannot be established.
+true for recognizable, compatible images of the same item even if they show
+the same angle, have few distinctive details, or are visually identical.
+The independent comparison has already accepted the pair before this analysis.
+Set views_consistent to false only for a clear physical contradiction or a
+missing/unidentifiable item, not for overlapping perspectives, incomplete
+surface coverage, or lack of additional matching features. Record limitations
+in uncertainty_notes rather than treating them as a mismatch.
 
 2. OBJECT IDENTIFICATION
 Identify the item using:
@@ -69,8 +82,9 @@ For rigid bottles and similar containers, specifically inspect:
 
 A localized inward curve, flattened section, distorted contour, or interruption
 in an otherwise continuous surface highlight may indicate a dent. If the same
-deformation is supported by more than one view, report it as confirmed visible
-damage. If it appears in only one view and could be lighting or reflection,
+deformation is supported by independent perspectives, report it as confirmed
+visible damage. Repeated photos of the same angle do not provide independent
+confirmation of damage. If it appears in only one view and could be lighting or reflection,
 report it as uncertain or probable damage.
 
 Do not state "no visible damage" merely because the item's color looks smooth.

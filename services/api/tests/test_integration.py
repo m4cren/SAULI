@@ -238,10 +238,9 @@ def test_analyze_repairs_missing_view_metadata_without_inventing_image_details()
 @pytest.mark.parametrize("verdict,matches,conflicts", [
     ("different", ["both are key sets"], ["different fob shape"]),
     ("uncertain", ["both are key sets"], []),
-    ("same", ["both are key sets"], []),
-    ("same", ["same fob", "same fob"], []),
+    ("same", ["same fob"], ["different blade shape"]),
 ])
-def test_analysis_requires_distinctive_cross_view_evidence(verdict, matches, conflicts):
+def test_analysis_rejects_different_uncertain_or_conflicting_items(verdict, matches, conflicts):
     app = create_app(Settings())
     with TestClient(app) as client:
         gateway = FakeGateway(comparison=ViewConsistency(
@@ -256,6 +255,28 @@ def test_analysis_requires_distinctive_cross_view_evidence(verdict, matches, con
         assert response.status_code == 422
         assert response.json()["error"]["code"] == "VIEW_MISMATCH"
         assert gateway.calls == 1
+
+
+@pytest.mark.parametrize("matches", [[], ["same fob"], ["same fob", "same fob"]])
+@pytest.mark.parametrize("identical_bytes", [True, False])
+def test_same_perspective_does_not_require_two_distinct_matches(matches, identical_bytes):
+    app = create_app(Settings())
+    front = png()
+    back = front if identical_bytes else png(width=3)
+    with TestClient(app) as client:
+        gateway = FakeGateway(comparison=ViewConsistency(
+            verdict="same", image_1_features=["black fob"],
+            image_2_features=["black fob"], matching_features=matches,
+            conflicting_features=[], reason="Both photos show the same side of the item."))
+        app.state.ollama = gateway
+        response = client.post("/api/found-items/analyze", data={"found_location": "Canteen"}, files={
+            "front_image": ("front.png", front, "image/png"),
+            "back_image": ("back.png", back, "image/png")})
+    assert response.status_code == 200
+    assert gateway.calls == 2
+    assert gateway.images == [front, back]
+    assert response.json()["analysis"]["received_view_count"] == 2
+
 
 
 def test_empty_capture_keeps_no_item_feedback():
