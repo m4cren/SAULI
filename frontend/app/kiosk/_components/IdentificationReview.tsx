@@ -11,13 +11,13 @@ export default function IdentificationReview() {
   const { front, back } = kiosk.state.images;
   if (!front || !back) return null;
   if (kiosk.busy) return <ProcessingScreen kind="storage" />;
-  return <><FlowHeading flow="found" current={2} title="Review item details" subtitle="Correct anything that does not match the item before saving." />
-    <section className="kiosk-card mb-3 p-4"><h2 className="text-lg font-bold">SAULI summary <span className="text-sm font-normal text-[#7c8b91]">preview</span></h2><p className="mt-2 rounded-xl border border-[#dce7e8] bg-[#f2f7f7] px-4 py-3 text-base text-[#4f646c]">{kiosk.state.review.summary}</p><p className="mt-1 text-sm text-[#87929a]">SAULI can make mistakes. Review the details before saving.</p></section>
-    <div className="kiosk-grid"><ImagePairPreview front={front} back={back} />
-      <section className="kiosk-card flex flex-col gap-3 p-4"><div><label htmlFor="review-location" className="mb-1 block text-base font-bold">Where was the item found?</label><input id="review-location" required maxLength={200} value={kiosk.state.foundLocation} onChange={(event) => kiosk.setLocation(event.target.value)} placeholder="e.g. Campus gym" className="min-h-12 w-full rounded-lg border border-[#b8ccd0] bg-white px-3 text-base focus-visible:outline-2 focus-visible:outline-[#0b474f]" /></div>
-      <div><label htmlFor="correction-note" className="mb-1 block text-base font-bold">Correction note <span className="font-normal">(optional)</span></label><textarea id="correction-note" maxLength={1500} value={kiosk.state.correctionNote} onChange={(event) => kiosk.setCorrectionNote(event.target.value)} rows={3} placeholder="Describe what needs to be corrected" className="min-h-20 w-full resize-y rounded-lg border border-[#b8ccd0] bg-white px-3 py-2 text-base focus-visible:outline-2 focus-visible:outline-[#0b474f]" /></div>
-      {kiosk.state.error && <p role="alert" className="text-sm text-red-700">{kiosk.state.error}</p>}
-      </section></div>
-    <Button type="button" onClick={kiosk.saveReview} disabled={!kiosk.state.foundLocation.trim()} className="kiosk-button kiosk-button-primary mt-3">Confirm item details</Button>
-  </>;
+  return <><FlowHeading flow="found" current={2} compact title="Is this information correct?" subtitle="Check the description and add any corrections." />
+    <div className="kiosk-grid kiosk-review-grid">
+      <section className="kiosk-card kiosk-review-content"><ImagePairPreview front={front} back={back}/><div className="kiosk-review-description"><h2>Item description</h2><p>{kiosk.state.review.summary}</p></div></section>
+      <section className="kiosk-card kiosk-review-form"><div><label htmlFor="review-location">Where was the item found?</label><input id="review-location" required maxLength={200} value={kiosk.state.foundLocation} onChange={event => kiosk.setLocation(event.target.value)} placeholder="e.g. Campus gym" className="w-full rounded-lg border border-[#b8ccd0] bg-white px-3 focus-visible:outline-2 focus-visible:outline-[#0b474f]" /></div>
+        <div><label htmlFor="correction-note">Anything to correct? <span>(optional)</span></label><textarea id="correction-note" maxLength={1500} value={kiosk.state.correctionNote} onChange={event => kiosk.setCorrectionNote(event.target.value)} rows={2} placeholder="Describe what needs to be corrected" className="w-full resize-y rounded-lg border border-[#b8ccd0] bg-white px-3 py-2 focus-visible:outline-2 focus-visible:outline-[#0b474f]" /></div>
+        {kiosk.state.error && <p role="alert" className="kiosk-notice">We could not continue. Please try again or ask staff for help.</p>}
+        <Button type="button" onClick={kiosk.saveReview} disabled={!kiosk.state.foundLocation.trim()} className="kiosk-button kiosk-button-primary mt-auto">Confirm item details →</Button>
+      </section>
+    </div></>;
 }

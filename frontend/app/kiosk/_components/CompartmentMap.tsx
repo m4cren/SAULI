@@ -1,18 +1,37 @@
 import type { Compartment } from "../_types/kiosk";
 import { isSlotCode } from "@/libs/storage/slots";
+import KioskIllustration from "./KioskIllustration";
+import { doorLabels, unavailableBenchPositions, type DoorVisual } from "./workflowPresentation";
 
-export default function CompartmentMap({ slots, assignedCode, section }: { slots: readonly Compartment[]; assignedCode?: string; section: string }) {
-  if (assignedCode && !isSlotCode(assignedCode)) return <p role="alert" className="kiosk-card border-amber-500 bg-amber-50 p-5 text-base text-[#6d4c0c]">Position {assignedCode} is retired from the current cabinet map. Ask SAULI staff to handle this item.</p>;
-  const pockets = slots.filter((slot) => slot.size === "Pocket-size");
-  const mediums = slots.filter((slot) => slot.size === "Medium-size");
+export default function CompartmentMap({ slots, assignedCode, section, door, wrongCode, detected = false, compact = false }: {
+  slots: readonly Compartment[]; assignedCode?: string; section: string;
+  door?: DoorVisual; wrongCode?: string | null; detected?: boolean; compact?: boolean;
+}) {
+  if (assignedCode && !isSlotCode(assignedCode)) return <p role="alert" className="kiosk-card p-4 text-amber-900">Please ask staff to locate this item.</p>;
   const assignedPocket = assignedCode ? assignedCode.startsWith("P-") : section === "Pocket-size";
-  const cell = (slot: Compartment) => <div key={slot.id} className={`flex min-h-12 items-center justify-center rounded-lg border text-sm font-semibold ${slot.id === assignedCode ? "border-[#40e2d5] bg-gradient-to-b from-[#167e7c] to-[#0b474f] text-white shadow-[0_0_0_3px_#c5f5ef]" : slot.occupied ? "border-[#a9c2c4] bg-[#d9e7e8] text-[#48626a]" : "border-[#d1dbdf] bg-white text-[#223747]"}`}>
-    {slot.id === assignedCode && <span aria-hidden="true" className="mr-2">●</span>}{slot.id}
-  </div>;
-  return <section className="kiosk-card flex min-w-0 flex-col p-4 sm:p-5"><div className="mb-3"><h2 className="text-[clamp(20px,2vw,26px)] font-bold">{section} section</h2><p className="text-sm text-[#53646c]">{assignedCode ? `Highlighted position: ${assignedCode}` : "Position assigned when you confirm"}</p></div>
-    <div role="img" aria-label={`SAULI compartment map with 8 pocket-size and 4 medium-size positions. ${assignedCode ? `${assignedCode} is highlighted.` : `${section} selected; position assigned on confirmation.`}`} className="grid min-h-0 flex-1 grid-cols-[1.2fr_.8fr] gap-3">
-      <div className={assignedPocket ? "" : "opacity-70"}><h3 className="mb-2 text-sm font-bold text-[#0b474f]">Pocket-size (P)</h3><div className="grid grid-cols-2 gap-2">{pockets.map(cell)}</div></div>
-      <div className={assignedPocket ? "opacity-70" : ""}><h3 className="mb-2 text-sm font-bold text-[#0b474f]">Medium-size (M)</h3><div className="grid gap-2">{mediums.map(cell)}</div></div>
+  const banks = [{ pocket: true, name: "Pocket door", slots: slots.filter(s => s.size === "Pocket-size") },
+    { pocket: false, name: "Medium door", slots: slots.filter(s => s.size === "Medium-size") }];
+  return <section className={`kiosk-card cabinet-map ${compact ? "cabinet-map-compact" : ""}`} aria-label="Cabinet front view">
+    {!compact && <div className="cabinet-heading"><strong>Find your compartment</strong><span>Front view</span></div>}
+    <div className="cabinet-frame">
+      {banks.map(bank => {
+        const active = bank.pocket === assignedPocket;
+        const visible = active && door;
+        const label = visible ? doorLabels[visible] : active ? "Selected section" : "Other door";
+        return <div key={bank.name} className={`cabinet-bank ${active ? "cabinet-bank-active" : ""}`} data-door={visible ? door : undefined}>
+          <div className="cabinet-bank-heading"><KioskIllustration kind={visible && door === "unlocked" ? "unlock" : visible && door === "open" ? "door" : visible && door === "closed" ? "closeDoor" : visible && (door === "preparing" || door === "unknown") ? "wait" : "bank"}/><div><strong>{bank.name}</strong><span>{label}</span></div></div>
+          <div className={`cabinet-cells ${bank.pocket ? "cabinet-pockets" : ""}`}>
+            {bank.slots.map(slot => {
+              const selected = slot.id === assignedCode;
+              const wrong = slot.id === wrongCode;
+              const unavailable = !selected && !wrong && unavailableBenchPositions.some(code => code === slot.id);
+              const status = wrong ? "wrong" : selected ? detected ? "detected" : "assigned" : unavailable ? "unavailable" : "neutral";
+              return <div key={slot.id} className="cabinet-cell" data-slot-state={status} aria-label={`${slot.id}${wrong ? ", needs attention" : selected ? ", your compartment" : unavailable ? ", unavailable" : ""}`}><strong>{slot.id}</strong>{wrong ? <span>!</span> : selected ? <span>{detected ? "✓" : "●"}</span> : unavailable ? <span>—</span> : null}</div>;
+            })}
+          </div>
+        </div>;
+      })}
     </div>
+    {!compact && <div className="cabinet-legend"><span><i className="cabinet-legend-active"/>Your compartment</span><span><i className="cabinet-legend-disabled"/>Unavailable</span></div>}
   </section>;
 }

@@ -28,7 +28,7 @@ export default function KioskQrScanner({ onDecoded }: { onDecoded: (payload: str
       controls = value; setScanning(true);
     }).catch(() => {
       stopMediaTracks(videoElement.srcObject as MediaStream | null);
-      if (active) setError("Camera permission was denied or no webcam is available.");
+      if (active) setError("The camera is unavailable. Please ask staff for help.");
     });
     return () => { active = false; controls?.stop(); stopMediaTracks(videoElement.srcObject as MediaStream | null); };
   }, []);
@@ -38,9 +38,9 @@ export default function KioskQrScanner({ onDecoded }: { onDecoded: (payload: str
       <video ref={video} autoPlay muted playsInline aria-label="Webcam QR scanner" className="h-full w-full object-contain" />
       <span className="kiosk-scan-corner tl" aria-hidden="true" /><span className="kiosk-scan-corner tr" aria-hidden="true" /><span className="kiosk-scan-corner bl" aria-hidden="true" /><span className="kiosk-scan-corner br" aria-hidden="true" />
       {scanning && <span className="kiosk-scan-line" aria-hidden="true" />}
-      <p className="absolute left-3 top-3 rounded-full border border-[#53c7b5] bg-[#0b474f]/90 px-3 py-1 text-sm font-bold text-white">{error ? "CAMERA UNAVAILABLE" : scanning ? "● CAMERA READY" : "REQUESTING CAMERA"}</p>
+      <p className="absolute left-3 top-3 rounded-full border border-[#53c7b5] bg-[#0b474f]/90 px-3 py-1 text-sm font-bold text-white">{error ? "Camera unavailable" : scanning ? "Ready to scan" : "Starting camera…"}</p>
     </div>
-    <p role="status" className="mt-2 text-center text-base text-[#0b474f]">{error ? "Camera unavailable" : scanning ? "Keep the entire QR code inside the frame" : "Requesting camera permission…"}</p>
+    <p role="status" className="mt-2 text-center text-base text-[#0b474f]">{error ? "Camera unavailable" : scanning ? "Keep the entire QR code inside the frame" : "Starting camera…"}</p>
     {error && <p role="alert" className="mt-2 text-sm text-red-700">{error}</p>}
   </div>;
 }

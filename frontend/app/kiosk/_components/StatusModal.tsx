@@ -3,6 +3,8 @@
 import { useEffect, useRef } from "react";
 import Button from "@/app/components/Button";
 import Icon from "@/app/components/Icon";
+import CompartmentMap from "./CompartmentMap";
+import { describeDoor } from "./workflowPresentation";
 import { useKiosk } from "../_hooks/useKioskFlow";
 import DesktopTestControls from "./DesktopTestControls";
 import SensorSimulationControls from "./SensorSimulationControls";
@@ -35,22 +37,16 @@ export default function StatusModal({ type }: { type: "cancel" | "wrongPlacement
   const assignedCompartment = kiosk.state.assignment?.slot_code ?? "the assigned position";
   const wrongCompartment = kiosk.state.wrongSlot ?? "another position";
   const assignedItemWasRemoved = wrongPlacement && wrongCompartment === assignedCompartment;
-  return <div className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-black/45 p-4">
-    <div ref={modalRef} tabIndex={-1} role="alertdialog" aria-modal="true" aria-labelledby="kiosk-modal-title" aria-describedby="kiosk-modal-description" className="w-full max-w-[600px] rounded-xl bg-white p-5 text-center shadow-xl sm:p-8">
-      <span className={`mx-auto flex size-16 items-center justify-center rounded-full ${cancel ? "bg-[#ffedcc] text-[#a26b13]" : "bg-[#f4e1e1] text-red-600"}`}><Icon name={cancel ? "warning" : "close"} size={36} /></span>
-      <h2 id="kiosk-modal-title" className="mt-5 text-2xl font-semibold">{cancel ? "Cancel and return home" : wrongPlacement ? (assignedItemWasRemoved ? "Item removed from assigned compartment" : "Wrong compartment detected") : "Wrong Item Retrieved"}</h2>
-      <p id="kiosk-modal-description" className="mt-2 text-sm text-[#444]">{cancel ? "Your selected images and entered details will be discarded from this browser session." : wrongPlacement ? (assignedItemWasRemoved ? `The item in ${assignedCompartment} was removed again. Return it before closing the door.` : `Another compartment (${wrongCompartment}) was changed. Keep the item in ${assignedCompartment} and restore ${wrongCompartment}.`) : "The removed item is not the authorized item. Return it to its original position before continuing."}</p>
-      {type === "wrongItem" && <>
-        <div className="mt-5 overflow-hidden rounded-lg border border-[#d5d5d5] text-left text-sm">
-          <div className="flex justify-between gap-4 border-b border-[#d5d5d5] p-3"><span>Lifted from</span><strong>{wrongCompartment}</strong></div>
-          <div className="flex justify-between gap-4 p-3"><span>Your item</span><strong>{intended?.slot_code ?? "Assigned position"} · {intended?.item_summary ?? "Confirmed item"}</strong></div>
-        </div>
-        <div className="mt-4 rounded-lg border border-red-300 bg-[#ffe4e4] p-4 text-left text-sm text-red-700"><strong>Return the item to {wrongCompartment}.</strong><p className="mt-1">Your item remains in {intended?.slot_code ?? "its assigned position"}.</p></div>
-        <p role="status" className="mt-4 flex items-center justify-center gap-2 text-xs text-[#52676a]"><span aria-hidden="true" className="size-4 animate-spin rounded-full border-2 border-[#c9dede] border-t-[#0b474f]" />Waiting for item return…</p>
-        <SensorSimulationControls inModal /><DesktopTestControls inModal />
-      </>}
-      {wrongPlacement && <><p className="mt-5 text-sm">{assignedItemWasRemoved ? `Return the correct item to ${assignedCompartment}.` : `Restore ${wrongCompartment} to its original state and keep the authorized item in ${assignedCompartment}.`}</p><SensorSimulationControls inModal /><DesktopTestControls inModal /></>}
-      {cancel && <div className="mt-7 flex flex-col gap-2 sm:flex-row"><Button type="button" variant="outline" onClick={kiosk.stay} className="flex-1">Keep working</Button><Button type="button" onClick={kiosk.reset} className="flex-1">Discard and return home</Button></div>}
+  const target = wrongPlacement ? kiosk.state.assignment?.slot_code : intended?.slot_code;
+  const section = target?.startsWith("P-") ? "Pocket-size" : "Medium-size";
+  return <div className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-[#092e38]/65 p-3">
+    <div ref={modalRef} tabIndex={-1} role="alertdialog" aria-modal="true" aria-labelledby="kiosk-modal-title" aria-describedby="kiosk-modal-description" className={`kiosk-warning-dialog ${cancel ? "kiosk-cancel-dialog" : ""}`}>
+      <div className="kiosk-warning-message"><span className="kiosk-warning-icon"><Icon name="warning" size={32}/></span><h2 id="kiosk-modal-title">{cancel ? "Return to home?" : assignedItemWasRemoved ? "Place the item back" : wrongPlacement ? "Check the placement" : "Please return the item"}</h2>
+      <p id="kiosk-modal-description">{cancel ? "Your photos and details will be discarded." : assignedItemWasRemoved ? `Return your item to ${assignedCompartment}.` : wrongPlacement ? `Keep your item in ${assignedCompartment}. Return ${wrongCompartment} to how it was.` : `Return the item to ${wrongCompartment}. Collect only your item from ${intended?.slot_code ?? "the assigned compartment"}.`}</p>
+      {!cancel && <p className="kiosk-warning-wait" role="status"><span className="kiosk-spinner"/>Waiting for correction…</p>}</div>
+      {!cancel && <CompartmentMap slots={kiosk.slots} assignedCode={target} section={section} door={describeDoor(kiosk)} wrongCode={kiosk.state.wrongSlot} compact/>}
+      {!cancel && <div className="kiosk-warning-tests"><SensorSimulationControls inModal/><DesktopTestControls inModal/></div>}
+      {cancel && <div className="kiosk-cancel-actions"><Button type="button" variant="outline" onClick={kiosk.stay} className="kiosk-button">Keep working</Button><Button type="button" onClick={kiosk.reset} className="kiosk-button kiosk-button-primary">Discard &amp; return home</Button></div>}
     </div>
   </div>;
 }

@@ -1,20 +1,13 @@
 "use client";
-
 import Button from "@/app/components/Button";
-import Icon from "@/app/components/Icon";
 import { useKiosk } from "../_hooks/useKioskFlow";
+import KioskIllustration from "./KioskIllustration";
 
 export default function CompletionScreen({ kind }: { kind: "stored" | "retrieved" | "noSlots" }) {
   const kiosk = useKiosk();
   const noSlots = kind === "noSlots";
-  const size = kiosk.state.fullSize === "medium" ? "medium-size" : "pocket-size";
-  const title = kind === "stored" ? "Item placed successfully" : kind === "retrieved" ? "Item retrieved successfully" : `${size === "medium-size" ? "Medium-size" : "Pocket-size"} section is full`;
-  const detail = kind === "stored" ? `Position ${kiosk.state.assignment?.slot_code ?? "—"} is now occupied. The item is available for search matching.` :
-    kind === "retrieved" ? "The retrieval was recorded and the storage position is available again." :
-      `The item cannot currently be accepted. No position was assigned in the ${size} section.`;
-  return <div className="kiosk-center-screen"><section className="flex min-h-[330px] w-full max-w-[670px] flex-col items-center justify-center rounded-2xl border-2 border-[#d6d6d6] bg-white p-8 text-center">
-    <span className={`flex size-20 items-center justify-center rounded-full ${noSlots ? "bg-[#ffedcc] text-[#aa7018]" : "bg-[#d3e6e3] text-[#0b474f]"}`}><Icon name={noSlots ? "warning" : "check"} size={42} /></span>
-    <h1 className="mt-4 text-2xl font-semibold text-[#092a2f]">{title}</h1><p className="mt-2 max-w-[480px] text-sm text-[#444]">{detail}</p>
-    <Button type="button" onClick={kiosk.reset} className="mt-8 min-w-64">Return to kiosk home</Button>
-  </section></div>;
+  const size = kiosk.state.fullSize === "medium" ? "medium" : "pocket";
+  const title = kind === "stored" ? "Item stored successfully" : kind === "retrieved" ? "Item retrieved successfully" : `The ${size} section is full`;
+  const detail = kind === "stored" ? "Thank you for helping a fellow member of the campus community." : kind === "retrieved" ? "You're all set. Thank you for using SAULI." : "Please keep the item with you and surrender it to campus security.";
+  return <div className="kiosk-center-screen"><section className="kiosk-result-card kiosk-card" data-result={noSlots ? "warning" : "success"}><span className="kiosk-success-icon"><KioskIllustration kind={noSlots ? "warning" : "check"}/></span><p className="kiosk-eyebrow">{noSlots ? "No space available" : "All done"}</p><h1>{title}</h1><p>{detail}</p>{kind === "stored" && kiosk.state.assignment && <span className="kiosk-result-slot">Stored in {kiosk.state.assignment.slot_code}</span>}<Button type="button" onClick={kiosk.reset} className="kiosk-button kiosk-button-primary">Return to home →</Button></section></div>;
 }

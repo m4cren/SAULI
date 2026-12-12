@@ -167,3 +167,50 @@ test("final review retakes one side while preserving the other and the found loc
   state = move(state, { type: "SIDE_ACCEPTED", side: "back" });
   assert.equal(state.screen.step, "foundLocation");
 });
+
+// Presentation reads the existing workflow, but never determines completion.
+import { describeDoor, describeWorkflow } from "../_components/workflowPresentation.ts";
+const doorObservation = {
+  hardwareOnline: true, hardwareDoor: "closed", hardwarePhase: "awaiting_door_open", localPhase: "authorized",
+  lastUnlock: null, unlockCommandStatus: "pending", unlockStatus: "queued", hardwareError: null, unlockError: null,
+  assignedPresent: false, expectedPresent: true, locallyCompleted: false, syncPending: false,
+};
+test("queued or stale commands do not visually unlock a door", () => {
+  assert.equal(describeDoor(doorObservation), "preparing");
+  assert.equal(describeWorkflow(doorObservation), "preparing");
+  const activated = { ...doorObservation, lastUnlock: { status: "accepted", activated_at: "now", deactivated_at: null } };
+  assert.notEqual(describeDoor(activated), "unlocked");
+  const ack = { ...activated, unlockCommandStatus: "acked", localPhase: "unlocked" };
+  assert.equal(describeDoor(ack), "unlocked");
+  assert.equal(describeWorkflow(ack), "open");
+  assert.equal(describeDoor({ ...ack, hardwareOnline: false }), "unknown");
+  assert.notEqual(describeDoor({ ...ack, lastUnlock: { ...ack.lastUnlock, deactivated_at: "later" } }), "unlocked");
+  assert.notEqual(describeDoor({ ...ack, unlockStatus: "unavailable" }), "unlocked");
+});
+test("deposit and retrieval guide movement only after an observed door opening", () => {
+  const open = { ...doorObservation, hardwareDoor: "open", hardwarePhase: "door_open", localPhase: "door_open" };
+  assert.equal(describeDoor(open), "open");
+  assert.equal(describeWorkflow(open), "move");
+  for (const expectedPresent of [true, false]) {
+    const matching = { ...open, expectedPresent, assignedPresent: expectedPresent, hardwarePhase: "provisional_success" };
+    assert.equal(describeWorkflow(matching), "close");
+    assert.equal(describeWorkflow({ ...matching, assignedPresent: !expectedPresent }), "move");
+    assert.equal(describeWorkflow({ ...matching, assignedPresent: null }), "move");
+  }
+});
+test("post-close verification and record saving are neutral, not success or error", () => {
+  const closed = { ...doorObservation, hardwarePhase: "awaiting_door_close", localPhase: "door_closed", assignedPresent: true };
+  assert.equal(describeDoor(closed), "closed");
+  assert.equal(describeWorkflow(closed), "saving");
+  assert.equal(describeWorkflow({ ...closed, hardwarePhase: "synchronizing", locallyCompleted: true, syncPending: true }), "saving");
+  assert.equal(describeWorkflow({ ...closed, hardwareError: "Final sensor verification is still pending." }), "saving");
+  assert.equal(describeWorkflow({ ...closed, hardwareError: "Final verification stopped (REAL_FAULT)." }), "help");
+  assert.equal(describeWorkflow({ ...closed, hardwarePhase: "requires_review" }), "help");
+  assert.equal(describeWorkflow({ ...closed, hardwarePhase: "warning_active" }), "correction");
+});
+test("rejected unlocks and lost connections remain actionable", () => {
+  assert.equal(describeWorkflow({ ...doorObservation, unlockStatus: "unavailable" }), "retry");
+  assert.equal(describeWorkflow({ ...doorObservation, unlockCommandStatus: "failed" }), "retry");
+  assert.equal(describeWorkflow({ ...doorObservation, hardwareOnline: false }), "reconnecting");
+  assert.equal(describeWorkflow({ ...doorObservation, hardwarePhase: "requires_review", unlockStatus: "unavailable" }), "help");
+});

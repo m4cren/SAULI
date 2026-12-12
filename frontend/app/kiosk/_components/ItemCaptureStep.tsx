@@ -7,6 +7,7 @@ import Icon from "@/app/components/Icon";
 import { useKiosk } from "../_hooks/useKioskFlow";
 import useCameraCapture from "../_hooks/useCameraCapture";
 import FlowHeading from "./FlowHeading";
+import KioskIllustration from "./KioskIllustration";
 
 type CaptureMode = "camera" | "review";
 
@@ -41,27 +42,35 @@ export default function ItemCaptureStep({ side }: { side: 1 | 2 }) {
   const isLive = mode === "camera" && status === "live";
   const showPhoto = mode === "review" && image;
   const visibleError = captureError || (mode === "camera" ? cameraError : null) || kiosk.state.error;
-  const title = mode === "review" ? `Review the ${side === 1 ? "first" : "second"} side` : `Capture the ${side === 1 ? "first" : "second"} side`;
-  const subtitle = mode === "review" ? "Make sure the item is clear before continuing." : side === 1 ? "Place the entire item inside the camera frame." : "Turn the same item over and place it inside the camera frame.";
+  const first = side === 1;
+  const title = mode === "review" ? first ? "Main photo captured" : "Second angle captured" : first ? "Take the main photo" : "Show another side";
+  const subtitle = mode === "review" ? "Make sure the item is clear." : first ? "Show the entire item inside the frame." : "Turn or flip the same item before taking the photo.";
+  const firstPhoto = kiosk.state.images.front;
 
-  return <><FlowHeading flow="found" current={1} compact title={title} subtitle={subtitle} />
-    <div className="kiosk-grid"><section className="kiosk-card kiosk-capture-card min-w-0 bg-[#edf8f6] p-3">
-      <div className="kiosk-capture-preview relative flex min-h-[230px] items-center justify-center overflow-hidden rounded-xl bg-[#133d42]">
-        <video ref={videoRef} autoPlay muted playsInline aria-label={`${kind} image live camera preview`} className={`${isLive ? "block" : "hidden"} h-full w-full object-contain`} />
-        {isLive && <div aria-hidden="true" className="pointer-events-none absolute inset-[7%] rounded-xl border-2 border-dashed border-[#b7f1e9]" />}
-        {showPhoto ? <><Image src={image} alt={`Captured side ${side} of the item`} fill unoptimized sizes="(max-width: 900px) 90vw, 650px" className="object-contain" /><span className="kiosk-pill absolute left-3 top-3">✓ Photo captured</span></> :
-          !isLive && <div className="px-5 text-center text-white"><Icon name="camera" size={50} className="mx-auto mb-2" /><p className="text-lg font-bold">{status === "requesting" ? "Requesting camera permission…" : status === "error" ? "Camera unavailable" : "Place item inside the frame"}</p></div>}
-      </div><canvas ref={canvasRef} className="hidden" aria-hidden="true" />
-    </section>
-    <section className="kiosk-card flex min-w-0 flex-col p-3 sm:p-4"><div className="grid grid-cols-2 gap-2" aria-label="Capture progress"><div className={`rounded-xl border p-1 text-center ${side === 1 || kiosk.state.images.front ? "border-[#28b5a7] bg-[#e4f8f4]" : "border-[#d3dce0]"}`}><strong className="block text-xl">Side 1 {side === 2 ? "✓" : ""}</strong><span className="text-base">{side === 2 ? "Captured" : mode === "review" ? "Captured" : "Ready"}</span></div><div className={`rounded-xl border p-1 text-center ${side === 2 ? "border-[#28b5a7] bg-[#e4f8f4]" : "border-[#d3dce0] text-[#87929a]"}`}><strong className="block text-xl">Side 2</strong><span className="text-base">{side === 2 ? mode === "review" ? "Captured" : "Ready" : "Waiting"}</span></div></div>
-      <h2 className="mt-3 font-bold" style={{ fontSize: "clamp(22px, 2.3vw, 30px)" }}>{mode === "review" ? "Check this photo" : "Before capturing"}</h2>
-      <ul className="mt-2 grid gap-1" style={{ fontSize: "clamp(16px, 1.5vw, 19px)" }}>{(mode === "review" ? ["The entire item is visible.", "The photo is clear and in focus.", "No hands are inside the frame."] : ["Remove your hands from the frame.", "Make the brand, color, and marks visible.", "Do not scan loose money or unsafe items."]).map((item, index) => <li key={item} className="flex items-center gap-2"><span className="flex size-7 shrink-0 items-center justify-center rounded-full bg-[#d6f4ee] font-bold text-[#0b474f]">{mode === "review" ? "✓" : index + 1}</span>{item}</li>)}</ul>
-      {visibleError && <p role="alert" className="mt-2 max-h-12 overflow-y-auto text-sm text-red-700">{visibleError}</p>}
-      <div className="mt-auto grid gap-2 pt-2">
-        {mode === "camera" && status === "live" && <Button type="button" disabled={capturing} onClick={() => void takePhoto()} className="kiosk-button kiosk-button-primary">{capturing ? "Capturing…" : `Capture side ${side}`}</Button>}
-        {mode === "camera" && status !== "live" && status !== "requesting" && <Button type="button" onClick={startCamera} className="kiosk-button kiosk-button-primary">Try camera again</Button>}
-        {mode === "review" && <><Button type="button" onClick={() => { stop(); kiosk.acceptSide(kind); }} className="kiosk-button kiosk-button-primary">Confirm</Button><Button type="button" variant="outline" onClick={startCamera} className="kiosk-button">Retake</Button></>}
-        {mode !== "review" && <Button type="button" variant="outline" onClick={kiosk.requestCancel} className="kiosk-button">Cancel</Button>}
-      </div>
-    </section></div></>;
+  return <><FlowHeading flow="found" current={1} compact title={title} subtitle={subtitle}/>
+    <div className="kiosk-grid kiosk-photo-grid">
+      <section className="kiosk-card kiosk-capture-card">
+        <div className="kiosk-capture-preview">
+          <video ref={videoRef} autoPlay muted playsInline aria-label={`${first ? "Main view" : "Second angle"} camera preview`} className={isLive ? "block" : "hidden"}/>
+          {isLive && <div className={`kiosk-photo-frame ${first ? "" : "kiosk-photo-frame-angle"}`} aria-hidden="true"><i/><i/><i/><i/></div>}
+          {showPhoto ? <Image src={image} alt={first ? "Captured main view" : "Captured second angle"} fill unoptimized sizes="(max-width:900px) 55vw, 650px" className="object-contain"/> : !isLive && <div className="kiosk-camera-placeholder"><Icon name="camera" size={48}/><p>{status === "requesting" ? "Starting camera…" : status === "error" ? "Camera unavailable" : "Place your item inside the frame"}</p></div>}
+          <span className="kiosk-photo-label">{showPhoto ? "✓ Photo captured" : first ? "Main view" : "Second angle"}</span>
+        </div><canvas ref={canvasRef} className="hidden" aria-hidden="true"/>
+      </section>
+      <section className="kiosk-card kiosk-photo-guide" data-angle={first ? "main" : "second"}>
+        <div className="kiosk-photo-steps" aria-label="Photo progress"><span data-current={first}>1 · Main view</span><span data-current={!first}>2 · Second angle</span></div>
+        <div className="kiosk-photo-instruction">
+          {first ? <KioskIllustration kind={mode === "review" ? "check" : "main"} className="kiosk-perspective-art"/> : <div className="kiosk-angle-comparison">{firstPhoto && <div className="kiosk-first-thumbnail"><div><Image src={firstPhoto} fill unoptimized alt="Your first photo" sizes="120px" className="object-contain"/></div><span>First photo</span></div>}<KioskIllustration kind={mode === "review" ? "check" : "angle"} className="kiosk-perspective-art"/></div>}
+          <h2>{mode === "review" ? first ? "Next: turn the item" : "Ready to review?" : first ? "Show the full item" : "Rotate or flip it"}</h2>
+          <p>{mode === "review" ? first ? "We'll take a different view next." : "Both photos should show the same item." : first ? "Show its shape and identifying marks. Remove your hands." : "Show a different side, not the same picture. Remove your hands."}</p>
+        </div>
+        {visibleError && <p role="alert" className="kiosk-notice">{cameraError ? "The camera isn't available. Try again or ask staff for help." : "The photo couldn't be captured. Please try again."}</p>}
+        <div className="kiosk-photo-actions">
+          {mode === "camera" && status === "live" && <Button type="button" disabled={capturing} onClick={() => void takePhoto()} className="kiosk-button kiosk-button-primary"><Icon name="camera" size={24}/>{capturing ? "Taking photo…" : first ? "Take main photo" : "Take second angle"}</Button>}
+          {mode === "camera" && status !== "live" && status !== "requesting" && <Button type="button" onClick={startCamera} className="kiosk-button kiosk-button-primary">Try camera again</Button>}
+          {mode === "review" && <><Button type="button" onClick={() => { stop(); kiosk.acceptSide(kind); }} className="kiosk-button kiosk-button-primary">{first ? kiosk.state.images.back ? "Continue to review" : "Continue to second angle →" : "Review both photos →"}</Button><Button type="button" variant="outline" onClick={startCamera} className="kiosk-button">Retake photo</Button></>}
+          {mode !== "review" && <Button type="button" variant="outline" onClick={kiosk.requestCancel} className="kiosk-button">Cancel</Button>}
+        </div>
+      </section>
+    </div></>;
 }
