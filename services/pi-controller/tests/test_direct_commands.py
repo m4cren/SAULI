@@ -195,8 +195,9 @@ def test_authorized_solenoid_unlock_beeps_immediately_not_on_reed_open(tmp_path)
 
 
 def test_failed_unlock_never_starts_chime(tmp_path):
-    service, _settings = make_service(tmp_path, str(uuid4()), mismatch=True)
+    service, _settings = make_service(tmp_path, str(uuid4()))
     service.record_door_changes()
+    set_door(service, "pocket", "open")
     result = asyncio.run(service.execute_direct_command(
         command(service.settings["device_id"], "pocket")))
     assert result["status"] == "failed"
@@ -234,13 +235,27 @@ def test_direct_endpoint_rejects_unauthenticated_command(tmp_path):
     assert response.status_code == 403
 
 
-def test_direct_unlock_rejects_unsafe_sensor_state_without_pulse(tmp_path):
+@pytest.mark.parametrize("condition", ["mismatch", "missing", "stale", "fault", "hx711_unready"])
+@pytest.mark.parametrize("door", ["pocket", "medium"])
+@pytest.mark.parametrize("operation", ["deposit", "retrieval"])
+def test_direct_unlock_ignores_sensor_telemetry(tmp_path, condition, door, operation):
     device_id = str(uuid4())
     service, _settings = make_service(tmp_path, device_id, mismatch=True)
-    result = asyncio.run(service.execute_direct_command(command(device_id, "pocket")))
-    assert result["status"] == "failed"
-    assert result["code"] == "sensor_state_mismatch"
-    assert not service.gpio.outputs["pocket_solenoid"]
+    if condition == "missing":
+        service.esp.last_telemetry = None
+        service.esp.boot_id = None
+        service.esp.serial = None
+    elif condition == "stale":
+        service.esp.telemetry_at = (datetime.now(UTC) - timedelta(minutes=5)).isoformat()
+    elif condition == "fault":
+        service.esp.last_telemetry["slots"][0].update(ready=False, fault="disconnected")
+    elif condition == "hx711_unready":
+        service.esp.last_telemetry["sensor_mode"] = "hx711"
+    result = asyncio.run(service.execute_direct_command(command(device_id, door, operation)))
+    assert result["status"] == "acked"
+    assert service.gpio.outputs[f"{door}_solenoid"]
+    other = "medium" if door == "pocket" else "pocket"
+    assert not service.gpio.outputs[f"{other}_solenoid"]
 
 
 @pytest.mark.parametrize(

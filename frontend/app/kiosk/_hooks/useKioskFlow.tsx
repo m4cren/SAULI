@@ -273,8 +273,8 @@ function useKioskFlow() {
           setUnlockGrantInvalid(false);
         } catch (cause) {
           unlock = "unavailable";
-          unlockError = cause instanceof Error ? cause.message : "The door unlock request failed.";
-          if (cause instanceof SauliApiError && ["UNLOCK_GRANT_EXPIRED", "UNLOCK_GRANT_REPLAYED"].includes(cause.code ?? "")) {
+          unlockError = cause instanceof SauliApiError && cause.code ? `${cause.message} (${cause.code})` : cause instanceof Error ? cause.message : "The door unlock request failed.";
+          if (cause instanceof SauliApiError && ["UNLOCK_GRANT_EXPIRED", "UNLOCK_GRANT_REPLAYED", "HARDWARE_NOT_READY", "SENSOR_STATE_MISMATCH", "HX711_SENSOR_NOT_READY", "DOOR_NOT_CLOSED", "DOOR_WORKFLOW_BUSY"].includes(cause.code ?? "")) {
             unlockGrant = null;
             setUnlockGrantInvalid(true);
           }
@@ -325,8 +325,8 @@ function useKioskFlow() {
           setUnlockGrantInvalid(false);
         } catch (cause) {
           unlock = "unavailable";
-          unlockError = cause instanceof Error ? cause.message : "The door unlock request failed.";
-          if (cause instanceof SauliApiError && ["UNLOCK_GRANT_EXPIRED", "UNLOCK_GRANT_REPLAYED"].includes(cause.code ?? "")) {
+          unlockError = cause instanceof SauliApiError && cause.code ? `${cause.message} (${cause.code})` : cause instanceof Error ? cause.message : "The door unlock request failed.";
+          if (cause instanceof SauliApiError && ["UNLOCK_GRANT_EXPIRED", "UNLOCK_GRANT_REPLAYED", "HARDWARE_NOT_READY", "SENSOR_STATE_MISMATCH", "HX711_SENSOR_NOT_READY", "DOOR_NOT_CLOSED", "DOOR_WORKFLOW_BUSY"].includes(cause.code ?? "")) {
             unlockGrant = null;
             setUnlockGrantInvalid(true);
           }
@@ -387,7 +387,7 @@ function useKioskFlow() {
         setUnlockError(`Unlock was not acknowledged (${result.status}).`);
       }
     } catch (cause) {
-      if (cause instanceof SauliApiError && ["UNLOCK_GRANT_EXPIRED", "UNLOCK_GRANT_REPLAYED"].includes(cause.code ?? "")) {
+      if (cause instanceof SauliApiError && ["UNLOCK_GRANT_EXPIRED", "UNLOCK_GRANT_REPLAYED", "HARDWARE_NOT_READY", "SENSOR_STATE_MISMATCH", "HX711_SENSOR_NOT_READY", "DOOR_NOT_CLOSED", "DOOR_WORKFLOW_BUSY"].includes(cause.code ?? "")) {
         setUnlockGrantInvalid(true);
       }
       const reason = cause instanceof Error ? cause.message : "The door could not be requested. Please ask staff for help.";

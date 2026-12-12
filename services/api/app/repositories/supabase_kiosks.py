@@ -348,6 +348,11 @@ class SupabaseKioskRepository:
                     workflow.get("phase") == "fault"
                     and workflow.get("fault") == "door_open_timeout"
                     and workflow.get("command_id") == str(authorization.get("command_id"))
+                ) or any(
+                    isinstance(row, dict)
+                    and row.get("id") == str(authorization.get("command_id"))
+                    and row.get("code") in {"hx711_sensor_not_ready", "sensor_state_mismatch", "hardware_not_ready"}
+                    for row in recovery_snapshot.get("pre_activation_hx711_rejections", [])
                 )
             if recovery_required:
                 # The only automatic recovery is an unopened legacy timeout.
@@ -363,8 +368,10 @@ class SupabaseKioskRepository:
                 rejected = recovery_snapshot.get("pre_activation_hx711_rejections") or []
                 recovery_rpc = (
                     "sauli_recover_direct_preactivation_hx711"
-                    if any(isinstance(row, dict) and row.get("code") ==
-                           "hx711_sensor_not_ready" for row in rejected)
+                    if any(isinstance(row, dict) and row.get("code") in
+                           {"hx711_sensor_not_ready", "sensor_state_mismatch", "hardware_not_ready"}
+                           and (authorization.get("error") or row.get("id") == str(authorization.get("command_id")))
+                           for row in rejected)
                     else "sauli_recover_direct_unopened_workflow")
                 recovery = await self.rpc(recovery_rpc, {
                     **authorization_params, "p_snapshot": recovery_snapshot,
@@ -397,7 +404,8 @@ class SupabaseKioskRepository:
             code = response.get("code", "hardware_rejected")
             snapshot = response.get("snapshot") or {}
             reported = snapshot.get("last_unlock") or {}
-            if not reported.get("activated_at"):
+            if (reported.get("command_id") != response.get("id")
+                    or not reported.get("activated_at")):
                 # Legacy HX711 rejection occurred in the pre-activation
                 # validator. Record it as an ordinary no-actuation readiness
                 # failure; do not force an unnecessary operator review.
@@ -410,7 +418,7 @@ class SupabaseKioskRepository:
                 })
             raise ServiceError(
                 code.upper(),
-                "The hardware rejected the unlock because it was not safe or ready.",
+                f"The hardware rejected the unlock ({code}).",
                 409,
             )
         return {"command_id": response["id"], "status": "acked",

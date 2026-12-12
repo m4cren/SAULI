@@ -520,43 +520,14 @@ class HardwareService:
         if set(expected) != PRESENCE_SLOTS or any(type(value) is not bool
                                                    for value in expected.values()):
             raise ValueError("hardware_not_ready")
-        # Explicitly disabled slots are never authorized targets. An unexpected
-        # unavailable live sensor still does not gate an authorized door.
-        telemetry = self.esp.last_telemetry or {}
-        if HX711PresenceSession.is_partial_bench(telemetry) and (
-                assigned_slot in BENCH_DISABLED_SLOTS or
-                any(expected[code] for code in BENCH_DISABLED_SLOTS)):
+        # The bench deployment has four deliberately unavailable positions.
+        # This is assignment policy, not a live sensor/readiness check.
+        if assigned_slot in BENCH_DISABLED_SLOTS or any(
+                expected[code] for code in BENCH_DISABLED_SLOTS):
             raise ValueError("hardware_not_ready")
-        # Door authorization is independent of the weight-sensor subsystem.
-        # A signed, non-expired grant and the correct closed door are required,
-        # but a boot-tared, uncalibrated or unplugged HX711 must not prevent an
-        # authorized person from opening the assigned door. Sensor changes are
-        # validated later, before a deposit/retrieval can be finalized.
-        # Keep the existing switch-based consistency check unchanged. Only
-        # HX711 mode decouples weight readiness from physical door unlocking.
-        if (self.esp.last_telemetry or {}).get("sensor_mode") != "hx711":
-            esp = self.esp.snapshot()
-            telemetry = esp.get("telemetry") or {}
-            readings = telemetry.get("slots")
-            try:
-                observed_at = datetime.fromisoformat(
-                    str(esp["telemetry_at"]).replace("Z", "+00:00"))
-            except (KeyError, TypeError, ValueError):
-                raise ValueError("hardware_not_ready") from None
-            if (esp.get("connection") != "online" or not esp.get("boot_id")
-                    or abs((datetime.now(UTC) - observed_at).total_seconds()) > 5
-                    or not isinstance(readings, list) or len(readings) != 12):
-                raise ValueError("hardware_not_ready")
-            observed = {entry.get("code"): entry for entry in readings if isinstance(entry, dict)}
-            if set(observed) != PRESENCE_SLOTS:
-                raise ValueError("hardware_not_ready")
-            for code, entry in observed.items():
-                if (entry.get("ready") is not True or entry.get("fault") not in {None, ""}
-                        or type(entry.get("present")) is not bool):
-                    raise ValueError("hardware_not_ready")
-                if (not self.settings.get("sensor_simulation_enabled", False)
-                        and entry["present"] is not expected[code]):
-                    raise ValueError("sensor_state_mismatch")
+        # ESP connection, sensor mode, freshness, readiness, tare, faults and
+        # occupancy are NEVER prerequisites for an authorized GPIO unlock.
+        # Sensor evidence is required only for monitoring/finalization.
         door_state = self.gpio.doors[door].snapshot()
         if door_state["door"] != "closed" or door_state["raw_level"] is None:
             raise ValueError("door_not_closed")
@@ -587,7 +558,14 @@ class HardwareService:
         self._hx_monitor_error = None
         current = self.esp.last_telemetry or {}
         if current.get("sensor_mode") == "hx711":
-            self._initialize_hx_monitor(current)
+            try:
+                self._initialize_hx_monitor(current)
+            except Exception as exc:
+                # A malformed sensor frame must not veto the GPIO unlock.
+                self._hx_session = None
+                self._hx_monitor_error = "hx711_monitor_initialization_failed"
+                log_event("hx711_monitor_unavailable", reason=self._hx_monitor_error,
+                          error_type=type(exc).__name__)
 
         self._local_present = expected.copy()
         self._simulated_presence = (expected.copy()
@@ -866,6 +844,8 @@ class HardwareService:
         if set(observed) != PRESENCE_SLOTS:
             return None, "SENSOR_DATA_INCOMPLETE"
         monitor = self._hx_session if telemetry.get("sensor_mode") == "hx711" else None
+        if telemetry.get("sensor_mode") == "hx711" and monitor is None:
+            return None, "SENSOR_DATA_INCOMPLETE"
         bench_missing = (monitor.unavailable_slots if monitor is not None
                          and monitor.only_disabled_slots_missing() else set())
         # Only the four allowlisted slots may be excluded during the masked bench
@@ -1056,14 +1036,13 @@ class HardwareService:
                 "events": self.events[:64],
                 "pending_presence_count": 0 if self.direct_mode else len(self._pending_presence),
                 "last_unlock": self._last_unlock,
-                # Authentic Pi replay evidence: only this legacy error is
-                # known to occur before any solenoid activation. Used for
-                # narrow recovery of old HX711-caused review records.
+                # Persisted pre-activation validator rejections. Recovery also
+                # checks matching command, closed reeds and no actuation proof.
                 "pre_activation_hx711_rejections": [
                     {"id": command_id, "code": result["code"]}
                     for command_id, result in list(self._command_results.items())[-256:]
                     if result.get("status") == "failed"
-                    and result.get("code") == "hx711_sensor_not_ready"
+                    and result.get("code") in {"hx711_sensor_not_ready", "sensor_state_mismatch", "hardware_not_ready"}
                 ],
                 "local_warning": self._local_warning_snapshot(),
                 "door_workflow": self.door_workflow.snapshot(),
