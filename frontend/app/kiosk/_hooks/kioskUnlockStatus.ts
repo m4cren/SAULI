@@ -7,6 +7,10 @@ export function hardwareWorkflowError(workflow: HardwareWorkflow): string | null
     return "Door workflow requires staff review. Keep the door closed and ask SAULI staff to check the cabinet.";
   }
   if (!workflow.finalization_error) return null;
+  // Normal post-close settling is already shown by the verification screen.
+  if (workflow.finalization_error === "LOCAL_SENSOR_VERIFICATION_PENDING"
+    && workflow.phase === "awaiting_door_close"
+    && workflow.wrong_slots.length === 0) return null;
   if (workflow.finalization_error === "SYNCHRONIZATION_PENDING"
     && workflow.locally_completed) return null;
   if (workflow.finalization_error === "BACKEND_UNAVAILABLE") {

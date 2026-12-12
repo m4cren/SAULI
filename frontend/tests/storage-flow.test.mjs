@@ -39,6 +39,18 @@ test("finalization errors are actionable and never count as success", () => {
   assert.equal(hardwareWorkflowError({ ...pending, finalization_error: null }), null);
 });
 
+test("normal post-close verification does not display a false error or success", () => {
+  const pending = { placement_status: "reserved", retrieval_status: "pending",
+    phase: "awaiting_door_close", wrong_slots: [],
+    finalization_error: "LOCAL_SENSOR_VERIFICATION_PENDING" };
+  assert.equal(hardwareWorkflowError(pending), null);
+  assert.equal(isFinalizedPlacement(pending), false);
+  assert.equal(isFinalizedRetrieval(pending), false);
+  assert.match(hardwareWorkflowError({ ...pending, phase: "requires_review" }), /staff/i);
+  assert.match(hardwareWorkflowError({ ...pending, phase: "warning_active", wrong_slots: ["P-02"] }), /stopped/i);
+  assert.match(hardwareWorkflowError({ ...pending, finalization_error: "BENCH_SENSOR_MODE_MISMATCH" }), /BENCH_SENSOR_MODE_MISMATCH/);
+});
+
 test("local completion is visible while recorded success still waits for synchronization", () => {
   const synchronizing = {
     placement_status: "reserved", phase: "synchronizing", wrong_slots: [],
