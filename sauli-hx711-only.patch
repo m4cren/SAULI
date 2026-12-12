@@ -1,0 +1,2514 @@
+diff --git a/docs/hardware.md b/docs/hardware.md
+index 8a32e29..faf46ef 100644
+--- a/docs/hardware.md
++++ b/docs/hardware.md
+@@ -2,10 +2,10 @@
+ 
+ The cabinet has 12 mapped positions: P-01–P-08 for pocket-size items and M-01–M-04 for medium-size items. P-09, P-10, and M-05 remain for history or unresolved items and are not assigned to new deposits.
+ 
+-The ESP32-S3 defaults to maintained 3.3 V presence switches (HIGH=present, LOW=absent). Switch GPIOs: P-01=40, P-02=18, P-03=17, P-04=15, P-05=7, P-06=6, P-07=5, P-08=9, M-01=14, M-02=13, M-03=12, M-04=11. The 74HC595 DATA/CLOCK/LATCH GPIOs are 1/2/21. IC1 B1–B8 map to P-01–P-08 (bits 0–7); IC2 B2–B5 map to M-01–M-04 (bits 9–12). IC2 B1/bit 8 is unused. HX711 code is retained as a separate compile-time mode and must not run on the same pins as switches.
++The ESP32-S3 reads HX711 load cells with a shared GPIO47 clock. HX711 DT GPIOs: P-01=40, P-02=18, P-03=17, P-04=15, P-05=7, P-06=6, P-07=5, P-08=9, M-01=14, M-02=13, M-03=12, M-04=11. The 74HC595 DATA/CLOCK/LATCH GPIOs are 1/2/21. IC1 B1–B8 map to P-01–P-08 (bits 0–7); IC2 B2–B5 map to M-01–M-04 (bits 9–12). IC2 B1/bit 8 is unused. HX711 is the only item sensor mode; the magnetic door reeds remain on the Pi.
+ 
+ The Pi BCM map is main light 24, buzzer 17, medium solenoid 23, pocket solenoid 27, medium door reed 8, pocket door reed 7, pocket light bank gate 16, medium light bank gate 20, and UART TX/RX 14/15. GPIO3 is reserved for the OS power-button shutdown overlay. Earlier wiring plans used BCM24 for the medium solenoid and BCM17 for the main light; check and correct real wiring before enabling outputs. No two consumers may own one GPIO. The default `hardware.example.json` disables all output actuation.
+ 
+-See [the installation guide](../instruction.md) for wiring checks, migration order, Pi installation, ESP flashing, and supervised tests. A switch reports physical presence, not object identity or proof that a door is locked. Restart snapshots are reconciliation data, not transaction completion evidence. Physical door-closed compartment-light cutoff and HX711 calibration are not yet integrated.
++See [the installation guide](../instruction.md) for wiring checks, migration order, Pi installation, ESP flashing, and supervised tests. The Pi detects signed weight changes relative to each resting baseline. A boot tare cannot establish occupancy. Only verified local HX711 completion can finalize the database transaction.
+ 
+ For the temporary December 2026 reduced-capacity HX711 build, see [the eight-sensor rollout](reduced-capacity-rollout.md). Four slots are physically isolated and marked out of service; all 12 remain mapped.
+diff --git a/docs/reduced-capacity-rollout.md b/docs/reduced-capacity-rollout.md
+index 5574019..9c09ec9 100644
+--- a/docs/reduced-capacity-rollout.md
++++ b/docs/reduced-capacity-rollout.md
+@@ -1,7 +1,7 @@
+ # SAULI reduced-capacity HX711 rollout — December 2026
+ 
+ ## Scope
+-Temporary supervised testing configuration for SAULI-LSPUSPCC-001 ahead of the February 2027 deployment. Four slots are out of service: P-06, P-08, M-02, M-04. The eight remaining mapped slots are P-01, P-02, P-03, P-04, P-05, P-07, M-01 and M-03. This is a maximum nominal capacity, not a claim that every listed sensor is healthy. The switch build and full twelve-channel HX711 build are unchanged. No GPIO assignments were changed.
++Temporary supervised testing configuration for SAULI-LSPUSPCC-001 ahead of the February 2027 deployment. Four slots are out of service: P-06, P-08, M-02, M-04. The eight remaining mapped slots are P-01, P-02, P-03, P-04, P-05, P-07, M-01 and M-03. This is a maximum nominal capacity, not a claim that every listed sensor is healthy. The reduced-capacity HX711 build is now the default; the full twelve-channel HX711 build remains explicit. No GPIO assignments were changed.
+ 
+ The medium workflow change threshold is now 4.0 g (previously 8.0); pocket remains 4.0 g; restore floor remains 2.0 g, with existing reverse-edge hysteresis and two fresh telemetry samples. Medium per-slot settings may be 3–10 g; tune only after noise measurements. Uncalibrated bench grams are approximate. An unexpected live-sensor failure is not a permitted exclusion. The system cannot detect a placement on a physically unmonitored position: securely block all four positions from user access before operation. Never operate this bench configuration unattended without safety validation.
+ 
+diff --git a/docs/sensor-simulation-operator.md b/docs/sensor-simulation-operator.md
+index d033ed2..c278696 100644
+--- a/docs/sensor-simulation-operator.md
++++ b/docs/sensor-simulation-operator.md
+@@ -16,9 +16,9 @@ Anyone with access to the registered kiosk while all simulation flags are enable
+ can use the controls. Do not use it for unattended public
+ storage, genuine ownership decisions, or claims of physical inventory accuracy.
+ The current SQL completion function still labels simulated completions
+-`esp32_switch` in database event provenance; the Pi journal and the durable
++`operator_simulation` in database event provenance; the Pi journal and the durable
+ completion proof include `operator_simulation`. Do not treat database provenance
+-as evidence of real switch verification in this mode.
++as evidence of real HX711 verification in this mode.
+ 
+ ## Activation (three opt-in switches, all disabled by default)
+ 
+diff --git a/firmware/esp32-weight/README.md b/firmware/esp32-weight/README.md
+index 28fc26e..5e65a5c 100644
+--- a/firmware/esp32-weight/README.md
++++ b/firmware/esp32-weight/README.md
+@@ -13,21 +13,20 @@ python3 -m platformio device monitor --port /dev/ttyACM0 --baud 115200
+ 
+ Change the port to the one actually listed. Native USB CDC is for human debug. `Serial1` is the Pi protocol at 115200 8N1: ESP RX GPIO44 receives Pi BCM14 TX; ESP TX GPIO43 sends to Pi BCM15 RX. Share ground and use 3.3 V TTL.
+ 
+-UART frames are newline-delimited JSON, version `v:1`, max 4096 bytes. The ESP sends `hello` and 1-second `telemetry`; it answers `ping` with `pong` and `status` with telemetry. Pi-to-ESP `command` accepts `tare`, `calibrate`, lighting guidance, and `set_door_states`. The Pi refreshes both pocket and medium reed states every three seconds. Missing, unknown, or older-than-seven-second door state turns the affected compartment LEDs off. Calibration also needs `reference_grams` from a known test weight. A duplicate ID is acknowledged without reapplying it. All sensor channels publish signed 24-bit raw readings, readiness/fault, and grams/presence only after calibration. Missing sensors report `not_ready`; a fault does not count as a removal. The last eight command IDs are retained in RAM only, so **do not replay commands after reboot**. The Pi does not currently forward remote calibration commands.
++UART frames are newline-delimited JSON, version `v:1`, max 4096 bytes. The ESP sends `hello` and 350 ms `telemetry`; it answers `ping` with `pong` and `status` with telemetry. Pi-to-ESP `command` accepts `tare`, `calibrate`, lighting guidance, and `set_door_states`. The Pi refreshes both pocket and medium reed states every three seconds. Missing, unknown, or older-than-seven-second door state turns the affected compartment LEDs off. Calibration also needs `reference_grams` from a known test weight. A duplicate ID is acknowledged without reapplying it. All sensor channels publish signed 24-bit raw readings, readiness/fault, and calibrated grams when available, otherwise bench estimates; raw occupancy is always null. Missing sensors report `not_ready`; a fault does not count as a removal. The last eight command IDs are retained in RAM only, so **do not replay commands after reboot**. The Pi does not currently forward remote calibration commands.
+ 
+ Compartment LEDs are driven only through the SN74HC595 chain (DATA GPIO1, CLOCK GPIO2, LATCH GPIO21) and AO3400A low-side MOSFETs, with LED positive connected directly to 5 V. The fixed mapping is bits 0-7 for P-01..P-08 and bits 9-12 for M-01..M-04; bits 8 and 13-15 are always zero. A closed pocket reed masks bits 0-7, a closed medium reed masks bits 9-12, and each bank is independent. Closing or losing a reed state also discards that bank's cached modes, so reopening cannot resurrect an old command. The removed AO4407A + 2N2222 bank gates were Raspberry Pi BCM16/20 outputs, not ESP32 pins; the Pi service no longer claims them and leaves them high-impedance. No physical polarity or installed hardware behavior has been verified by repository tests.
+ 
+-The opt-in HX711 reader waits for **all enabled channels** to signal ready before one shared 25-pulse train (24 data bits plus channel A gain 128). It keeps clock LOW between reads. If any enabled module is absent or unready, the group pauses and eventually reports `not_ready`. Inspect all raw/ready values during bench bring-up; validate load cells and shared clock before enabling a live door workflow. Do not trust item-change thresholds until each load cell has been mechanically tested and calibrated with a known weight.
++The HX711 reader waits for **all enabled channels** to signal ready before one shared 25-pulse train (24 data bits plus channel A gain 128). It keeps clock LOW between reads. If any enabled module is absent or unready, the group pauses and eventually reports `not_ready`. Inspect all raw/ready values during bench bring-up; validate load cells and shared clock before enabling a live door workflow. Do not trust item-change thresholds until each load cell has been mechanically tested and calibrated with a known weight.
+ 
+-## HX711 transition (opt-in; switch build remains the default)
++## HX711-only firmware
+ 
+-**Do not reflash the working switch controller simply to inspect this change.**
+-The existing `esp32-s3-n16r8` build stays in switch mode. The dedicated
+-`esp32-s3-n16r8-hx711` build reads the actual load cells; use the `-bench`
+-variant for calibration over the **ESP USB CDC port only**, not Pi UART.
++The default build is `esp32-s3-n16r8-hx711-bench` (eight sensors).
++`esp32-s3-n16r8-hx711` is the explicit full twelve-sensor build for after repairs.
++There is no alternate item sensor firmware. Door reed switches remain on the Pi.
+ 
+ Wiring is unchanged: all 12 HX711 `PD_SCK/CLK` share ESP GPIO47. Each HX711
+-`DOUT/DT` uses its former switch input GPIO in this exact order:
++`DOUT/DT` uses its assigned HX711 input GPIO in this exact order:
+ 
+ | Slot | ESP DT GPIO | Slot | ESP DT GPIO |
+ | --- | ---: | --- | ---: |
+@@ -62,7 +61,7 @@ Run `pio run -e esp32-s3-n16r8-hx711-bench -t upload --upload-port COM6`
+ (or your actual port) to flash the bench firmware. Later, use
+ `pio run -e esp32-s3-n16r8-hx711 -t upload --upload-port COM6` only after
+ bench calibration and complete testing. An ordinary `pio run` or upload with
+-no environment selection continues to use the original switch firmware.
++no environment selection uses the current eight-sensor HX711 build.
+ 
+ All enabled sensors must be connected and ready. **Temporary installation:
+ P-06, P-08, M-02 and M-04 are disabled, so the bench build enables the other 8 channels
+@@ -92,8 +91,7 @@ threshold. To leave bench mode, flash the `-hx711` build (without `-bench`).
+ ### Authorized-workflow change detection on the Pi
+ 
+ The Pi uses the 12 expected boolean occupancies from its existing authenticated
+-unlock grant; these are *not* derived from zero grams. Before unlocking the
+-door, it takes a new baseline for every calibrated, ready HX711 channel.
++unlock grant; these are *not* derived from zero grams. After GPIO activation and before door opening, it attaches a new baseline for every calibrated, ready HX711 channel.
+ Only during that workflow, positive changes in an initially empty slot
+ indicate placement; negative changes in an initially occupied slot indicate
+ removal. Consecutive fresh, stable telemetry readings are required. A stable reverse-direction change restores the initial state without requiring the original baseline. Existing warning, SOS lighting,
+@@ -118,15 +116,12 @@ and medium thresholds within 3–10 g (including per-slot overrides).
+ The read-only `/hardware-debug` display uses the same 4 g / 4 g
+ category thresholds; Pi workflow checks use the configured values.
+ The legacy `hx711_change_threshold_g` single threshold is ignored by the Pi;
+-use the separate pocket and medium keys above. These thresholds do not
+-change the existing switch mode.
++use the separate pocket and medium keys above. These settings apply to the single HX711 detector.
+ Disable `sensor_simulation_enabled` for real sensor testing.
+ 
+ `/hardware-debug` shows only the 12 compartment cards with signed grams
+ relative to startup tare and simple increased/decreased weight indications.
+-P-06, P-08, M-02 and M-04 are displayed as temporarily disabled based on firmware telemetry. Direction indicators are
+-read-only debugging hints after two fresh changes above the display threshold,
+-not occupancy evidence. Sensor calibration with a known mass is still
++P-06, P-08, M-02 and M-04 are displayed as temporarily disabled based on firmware telemetry. Direction indicators come from the same Pi movement detector as the kiosk. Sensor calibration with a known mass is still
+ required before meaningful gram readings appear. The public page cannot tare
+ sensors or command doors.
+ 
+@@ -134,9 +129,7 @@ sensors or command doors.
+ One HX711 supporting one leg only may produce unreliable readings for objects
+ far from that leg. Sensor differences across positions and cross-compartment
+ mechanical forces need physical tests. Warning response time depends on UART
+-telemetry rate and required stable samples. Database records currently use the
+-legacy `esp32_switch` event-source label, even with HX711 evidence; migrate
+-that provenance only after verifying the physical flow and database schema.
++telemetry rate and required stable samples. New database records use HX711 provenance; historical records are retained unchanged.
+ 
+ When mechanical tests establish different sensitivities, use
+ `hx711_slot_thresholds_g` for individual overrides, for example
+diff --git a/firmware/esp32-weight/platformio.ini b/firmware/esp32-weight/platformio.ini
+index ec89ee2..1b19df5 100644
+--- a/firmware/esp32-weight/platformio.ini
++++ b/firmware/esp32-weight/platformio.ini
+@@ -1,8 +1,8 @@
+ [platformio]
+-; Keep the existing switch build as the default, even after adding HX711 targets.
+-default_envs = esp32-s3-n16r8
++; Current cabinet has eight enabled HX711 sensors. Full capacity is explicit.
++default_envs = esp32-s3-n16r8-hx711-bench
+ 
+-[env:esp32-s3-n16r8]
++[env:esp32-s3-n16r8-hx711]
+ upload_speed = 115200
+ platform = espressif32@6.9.0
+ board = sauli-esp32s3-n16r8
+@@ -13,21 +13,10 @@ build_flags =
+     -DBOARD_HAS_PSRAM
+ lib_deps = bblanchon/ArduinoJson@^7.4.2
+ 
+-; Opt-in bench/production HX711 build. Switch build above remains unchanged.
+-[env:esp32-s3-n16r8-hx711]
+-extends = env:esp32-s3-n16r8
+-build_flags =
+-    ${env:esp32-s3-n16r8.build_flags}
+-    -DSAULI_SENSOR_MODE_HX711=1
+-    ; Production keeps main.cpp default mask 0x0FFF: all 12 sensors required.
+-
+-; TEST ONLY: explicitly enables USB serial TARE and CALIBRATE commands.
+-; The HX711 production build does not enable the USB calibration interface.
++; Reduced-capacity build: P-06, P-08, M-02 and M-04 physically isolated.
+ [env:esp32-s3-n16r8-hx711-bench]
+ extends = env:esp32-s3-n16r8-hx711
+ build_flags =
+     ${env:esp32-s3-n16r8-hx711.build_flags}
+-    ; TEMPORARY reduced-capacity bench: P-06, P-08, M-02, M-04 disabled.
+-    ; Leave production mask at 0x0FFF; physically block all disabled positions.
+     -DSAULI_HX711_ENABLED_MASK=0x055F
+     -DSAULI_HX711_BENCH_CALIBRATION=1
+diff --git a/firmware/esp32-weight/src/main.cpp b/firmware/esp32-weight/src/main.cpp
+index b8be18e..a783b0a 100644
+--- a/firmware/esp32-weight/src/main.cpp
++++ b/firmware/esp32-weight/src/main.cpp
+@@ -14,12 +14,7 @@ constexpr uint8_t UART_RX = 44, UART_TX = 43;
+ constexpr uint32_t BAUD = 115200, SENSOR_TIMEOUT_MS = 3000;
+ // HX711: send fresh readings about 3x/second for faster placement, lifting and
+ // wrong-item restoration without saturating the 115200-baud UART.
+-#if defined(SAULI_SENSOR_MODE_HX711)
+ constexpr uint32_t TELEMETRY_MS = 350;
+-#else
+-// The legacy switch build retains its 1-second cadence.
+-constexpr uint32_t TELEMETRY_MS = 1000;
+-#endif
+ constexpr uint32_t DOOR_STATE_TIMEOUT_MS = 7000;
+ constexpr uint16_t MAX_LINE = 4096;
+ // Calibration is for change sensitivity and debug only; logical occupancy is
+@@ -36,26 +31,19 @@ constexpr int32_t BOOT_TARE_RAW_SPREAD_MAX = 4000;
+ #define SAULI_HX711_ENABLED_MASK 0x0FFF
+ #endif
+ constexpr uint16_t HX711_ENABLED_MASK = SAULI_HX711_ENABLED_MASK;
+-constexpr uint32_t DEBOUNCE_MS = 60;
+ constexpr uint32_t GUIDANCE_TIMEOUT_MS = 15000;
+-#ifdef SAULI_SENSOR_MODE_HX711
+-constexpr bool SWITCH_MODE = false;
+-#else
+-constexpr bool SWITCH_MODE = true;
+-#endif
+ const char *const MODE_NAMES[] = {"OFF", "STEADY_ON", "NORMAL_BLINK", "SOS_BLINK"};
+ const char *const CODES[12] = {"P-01","P-02","P-03","P-04","P-05","P-06","P-07","P-08",
+                                "M-01","M-02","M-03","M-04"};
+ const uint8_t DOUT_PINS[12] = {40,18,17,15,7,6,5,9,14,13,12,11};
+ 
+ struct Sensor {
+-  bool ready = false, calibrated = false, present = false;
++  bool ready = false, calibrated = false;
+   bool hasRaw = false, tareReady = false;
+   int32_t raw = 0, tare = 0, tareMin = INT32_MAX, tareMax = INT32_MIN;
+   int64_t tareSum = 0;
+   uint8_t tareSamples = 0;
+   float countsPerGram = NAN, filtered = NAN;
+-  uint8_t pending = 0;
+   uint32_t lastReady = 0;
+   const char *fault = "waiting";
+ };
+@@ -66,13 +54,11 @@ LightMode lightModes[12] = {};
+ DoorState pocketDoor = DOOR_UNKNOWN, mediumDoor = DOOR_UNKNOWN;
+ uint32_t lastDoorStateAt = 0;
+ bool doorStateArmed = false;
+-bool rawSwitch[12] = {}, stableSwitch[12] = {};
+-uint32_t rawChangedAt[12] = {};
+ uint16_t lastLightMask = 0xffff;
+ uint32_t lastMaskLogAt = 0;
+ uint32_t lastGuidanceAt = 0;
+ bool guidanceArmed = false;
+-uint32_t bootId = 0, eventSeq = 0;
++uint32_t bootId = 0;
+ char lineBuffer[MAX_LINE + 1];
+ char usbBuffer[96];
+ uint8_t usbLength = 0;
+@@ -81,14 +67,6 @@ bool discardLine = false;
+ uint32_t seqNo = 0, lastTelemetry = 0;
+ String recentIds[8];
+ uint8_t recentIndex = 0;
+-struct PendingEvent {
+-  bool active = false, present = false;
+-  uint8_t slot = 0;
+-  uint32_t sequence = 0, lastSent = 0;
+-  String id, kind;
+-};
+-PendingEvent pendingEvents[48];
+-
+ void sendDoc(JsonDocument &doc) {
+   serializeJson(doc, Serial1);
+   Serial1.write('\n');
+@@ -111,9 +89,9 @@ void sendHello() {
+   hello["type"] = "hello";
+   hello["seq"] = ++seqNo;
+   hello["uptime_ms"] = millis();
+-  hello["firmware"] = "sauli-esp-s3-0.4";
++  hello["firmware"] = "sauli-esp-s3-0.5-hx711";
+   hello["boot_id"] = String(bootId, HEX);
+-  hello["sensor_mode"] = SWITCH_MODE ? "switch" : "hx711";
++  hello["sensor_mode"] = "hx711";
+   sendDoc(hello);
+ }
+ 
+@@ -136,11 +114,9 @@ void updateLights() {
+   uint16_t mask = renderLightMask(lightModes, pocketDoor, mediumDoor, now);
+   // Sensor mask uses slot indices, not physical shift-register bit indices.
+   // Disabled positions must never display deposit/retrieval guidance.
+-  if (!SWITCH_MODE) {
+-    for (uint8_t i = 0; i < 12; ++i) {
+-      if (!(HX711_ENABLED_MASK & (uint16_t(1) << i)))
+-        mask &= ~(uint16_t(1) << lightBit(i));
+-    }
++  for (uint8_t i = 0; i < 12; ++i) {
++    if (!(HX711_ENABLED_MASK & (uint16_t(1) << i)))
++      mask &= ~(uint16_t(1) << lightBit(i));
+   }
+   if (mask == lastLightMask) return;
+   digitalWrite(LATCH_PIN, LOW);
+@@ -187,61 +163,6 @@ void applyDoorStates(DoorState nextPocket, DoorState nextMedium) {
+   updateLights();
+ }
+ 
+-void publishPresence(int i, const char *kind) {
+-  int freeIndex = -1;
+-  for (int n = 0; n < 48; ++n) if (!pendingEvents[n].active) { freeIndex = n; break; }
+-  if (freeIndex < 0) {
+-    Serial.println("SAULI presence queue full; event not sent");
+-    return;
+-  }
+-  PendingEvent &event = pendingEvents[freeIndex];
+-  event.active = true; event.slot = i; event.present = sensors[i].present;
+-  event.sequence = ++eventSeq; event.id = String(bootId, HEX) + "-" + String(eventSeq);
+-  event.kind = kind; event.lastSent = 0;
+-#if SAULI_VERBOSE_DIAGNOSTICS
+-  Serial.printf("[UART] queued %s %s present=%u seq=%lu\n", kind, CODES[i],
+-                event.present, static_cast<unsigned long>(event.sequence));
+-#endif
+-}
+-
+-void sendPendingPresence() {
+-  uint32_t now = millis();
+-  PendingEvent *next = nullptr;
+-  for (PendingEvent &event : pendingEvents)
+-    if (event.active && (!next || event.sequence < next->sequence)) next = &event;
+-  if (!next || (next->lastSent && now - next->lastSent < 500)) return;
+-  PendingEvent &event = *next;
+-  JsonDocument doc;
+-  doc["v"] = 1; doc["type"] = "event"; doc["kind"] = event.kind;
+-  doc["event_id"] = event.id;
+-  doc["boot_id"] = String(bootId, HEX); doc["seq"] = event.sequence;
+-  doc["slot"] = CODES[event.slot]; doc["present"] = event.present;
+-  doc["source"] = SWITCH_MODE ? "switch" : "hx711";
+-  doc["uptime_ms"] = millis(); sendDoc(doc);
+-  event.lastSent = now;
+-}
+-
+-void scanSwitches() {
+-  uint32_t now = millis();
+-  for (int i = 0; i < 12; ++i) {
+-    bool raw = digitalRead(DOUT_PINS[i]) == HIGH;
+-    if (raw != rawSwitch[i]) {
+-#if SAULI_VERBOSE_DIAGNOSTICS
+-      Serial.printf("[SENSOR] %s GPIO%u: %s -> %s\n", CODES[i], DOUT_PINS[i],
+-                    rawSwitch[i] ? "HIGH" : "LOW", raw ? "HIGH" : "LOW");
+-#endif
+-      rawSwitch[i] = raw; rawChangedAt[i] = now;
+-    }
+-    if (raw != stableSwitch[i] && now - rawChangedAt[i] >= DEBOUNCE_MS) {
+-      stableSwitch[i] = raw; sensors[i].present = raw;
+-#if SAULI_VERBOSE_DIAGNOSTICS
+-      Serial.printf("[SENSOR] %s debounced: %s\n", CODES[i], raw ? "PRESENT" : "EMPTY");
+-#endif
+-      publishPresence(i, raw ? "ITEM_PRESENT" : "ITEM_REMOVED");
+-    }
+-  }
+-}
+-
+ void loadCalibration() {
+   prefs.begin("sauli-hx711", false);
+   for (int i = 0; i < 12; ++i) {
+@@ -329,8 +250,7 @@ void updateFaults() {
+       s.ready = false;
+       s.fault = "not_ready";
+       s.filtered = NAN;
+-      s.pending = 0;
+-      // Preserve the last presence decision; an unplugged sensor is not a removal.
++      // A missing reading is not an item removal.
+     }
+   }
+ }
+@@ -339,7 +259,7 @@ void telemetry() {
+   JsonDocument doc;
+   doc["v"] = 1; doc["type"] = "telemetry";
+   doc["seq"] = ++seqNo; doc["uptime_ms"] = millis();
+-  doc["sensor_mode"] = SWITCH_MODE ? "switch" : "hx711";
++  doc["sensor_mode"] = "hx711";
+   JsonObject doors = doc["doors"].to<JsonObject>();
+   doors["pocket"] = doorStateName(pocketDoor);
+   doors["medium"] = doorStateName(mediumDoor);
+@@ -351,19 +271,18 @@ void telemetry() {
+     slot["code"] = CODES[i]; slot["ready"] = s.ready;
+     slot["dt_gpio"] = DOUT_PINS[i];
+     if (s.hasRaw) slot["raw"] = s.raw; else slot["raw"] = nullptr;
+-    slot["tare_ready"] = SWITCH_MODE || s.tareReady;
++    slot["tare_ready"] = s.tareReady;
+     slot["calibrated"] = s.calibrated;
+     if (s.ready && s.calibrated && isfinite(s.filtered)) slot["grams"] = s.filtered;
+     else slot["grams"] = nullptr;
+ #if defined(SAULI_HX711_BENCH_CALIBRATION)
+     // Live, signed boot-tared change for the development monitor without a
+     // saved calibration factor. Kept separate from validated workflow grams.
+-    if (!SWITCH_MODE && s.ready && s.tareReady && s.hasRaw && !s.calibrated)
++    if (s.ready && s.tareReady && s.hasRaw && !s.calibrated)
+       slot["bench_estimated_grams"] =
+         float(int64_t(s.raw) - int64_t(s.tare)) / BENCH_ESTIMATED_COUNTS_PER_GRAM;
+ #endif
+-    if (SWITCH_MODE && s.ready) slot["present"] = s.present;
+-    else slot["present"] = nullptr; // Pi owns HX711 logical occupancy
++    slot["present"] = nullptr; // Pi owns HX711 logical occupancy
+     slot["light_command"] = lightCommands[i];
+     slot["light_mode"] = MODE_NAMES[lightModes[i]];
+     slot["fault"] = s.fault;
+@@ -399,24 +318,7 @@ void handleLine(const char *line) {
+   }
+   if (strcmp(type, "identify") == 0) { sendHello(); return; }
+   if (strcmp(type, "status") == 0) { telemetry(); return; }
+-  if (strcmp(type, "event_ack") == 0) {
+-    const char *eventId = doc["event_id"] | "";
+-    for (PendingEvent &event : pendingEvents) if (event.active && event.id == eventId) {
+-#if SAULI_VERBOSE_DIAGNOSTICS
+-      Serial.printf("[UART] acknowledged %s %s\n", event.kind.c_str(), CODES[event.slot]);
+-#endif
+-      event.active = false; event.id = ""; event.kind = ""; break;
+-    }
+-    return;
+-  }
+-  if (strcmp(type, "snapshot") == 0) {
+-    // Boot-tared HX711 readings cannot describe absolute occupancy. Never
+-    // publish an all-empty snapshot when a stored item may still be inside.
+-    if (SWITCH_MODE) {
+-      for (int i = 0; i < 12; ++i) publishPresence(i, "SENSOR_SNAPSHOT");
+-    } else telemetry();
+-    return;
+-  }
++  if (strcmp(type, "snapshot") == 0) { telemetry(); return; }
+   if (strcmp(type, "command") != 0) {
+ #if SAULI_VERBOSE_DIAGNOSTICS
+     Serial.printf("[UART] Unsupported frame type: %s\n", type);
+@@ -469,7 +371,6 @@ void handleLine(const char *line) {
+   if (i < 0) { sendReply("error", id, "unknown_slot"); return; }
+   Sensor &s = sensors[i];
+   if (strcmp(action, "tare") == 0) {
+-    if (SWITCH_MODE) { sendReply("error", id, "switch_mode"); return; }
+     if (!s.ready || !s.hasRaw) { sendReply("error", id, "sensor_not_ready"); return; }
+     s.tare = s.raw; s.filtered = 0.0f; s.tareReady = true;
+     // Session baseline is never changed by this command; only use when idle.
+@@ -477,7 +378,6 @@ void handleLine(const char *line) {
+     sendReply("ack", id, "tared"); return;
+   }
+   if (strcmp(action, "calibrate") == 0) {
+-    if (SWITCH_MODE) { sendReply("error", id, "switch_mode"); return; }
+     float reference = doc["reference_grams"] | 0.0f;
+     if (!s.ready || !s.hasRaw || !s.tareReady || reference <= 0 || reference > 10000) {
+       sendReply("error", id, "invalid_calibration"); return;
+@@ -532,7 +432,6 @@ void pollSerial() {
+ // and run CALIBRATE with that mass in grams. Do not calibrate during a workflow.
+ void pollUsbCalibration() {
+ #if defined(SAULI_HX711_BENCH_CALIBRATION)
+-  if (SWITCH_MODE) return;
+   while (Serial.available()) {
+     char c = char(Serial.read());
+     if (c == '\r') continue;
+@@ -590,25 +489,18 @@ void pollUsbCalibration() {
+ 
+ void setup() {
+   pinMode(DATA_PIN, OUTPUT); pinMode(CLOCK_PIN, OUTPUT); pinMode(LATCH_PIN, OUTPUT);
+-  if (!SWITCH_MODE) { pinMode(HX_CLOCK_PIN, OUTPUT); digitalWrite(HX_CLOCK_PIN, LOW); }
++  pinMode(HX_CLOCK_PIN, OUTPUT); digitalWrite(HX_CLOCK_PIN, LOW);
+   shiftAllOff();
+-  for (int i = 0; i < 12; ++i) {
+-    pinMode(DOUT_PINS[i], SWITCH_MODE ? INPUT_PULLDOWN : INPUT);
+-    if (SWITCH_MODE) {
+-      rawSwitch[i] = stableSwitch[i] = digitalRead(DOUT_PINS[i]) == HIGH;
+-      sensors[i].ready = true; sensors[i].present = stableSwitch[i]; sensors[i].fault = "";
+-    }
+-  }
+-  if (!SWITCH_MODE) loadCalibration();
++  for (int i = 0; i < 12; ++i) pinMode(DOUT_PINS[i], INPUT);
++  loadCalibration();
+   bootId = esp_random();
+   Serial.begin(115200);  // Native USB CDC debug, separate from the Pi protocol.
+   Serial1.begin(BAUD, SERIAL_8N1, UART_RX, UART_TX);
+ #if SAULI_VERBOSE_DIAGNOSTICS
+   Serial.printf("[BOOT] SAULI ESP32-S3 initialized; sensor mode=%s, UART=%lu baud\n",
+-                SWITCH_MODE ? "switch" : "hx711", static_cast<unsigned long>(BAUD));
++                "hx711", static_cast<unsigned long>(BAUD));
+ #endif
+   sendHello();
+-  if (SWITCH_MODE) for (int i = 0; i < 12; ++i) publishPresence(i, "SENSOR_SNAPSHOT");
+ }
+ 
+ void loop() {
+@@ -626,9 +518,8 @@ void loop() {
+     doorStateArmed = false;
+     Serial.println("[LED] Door states stale; all compartment outputs off");
+   }
+-  if (SWITCH_MODE) scanSwitches();
+-  else { sampleSharedClock(); updateFaults(); }
+-  sendPendingPresence();
++  sampleSharedClock();
++  updateFaults();
+   updateLights();
+   if (millis() - lastTelemetry >= TELEMETRY_MS) { lastTelemetry = millis(); telemetry(); }
+   delay(2);
+diff --git a/frontend/app/hardware-debug/_components/HardwareDebugPanel.tsx b/frontend/app/hardware-debug/_components/HardwareDebugPanel.tsx
+index 23a6f40..445c6e3 100644
+--- a/frontend/app/hardware-debug/_components/HardwareDebugPanel.tsx
++++ b/frontend/app/hardware-debug/_components/HardwareDebugPanel.tsx
+@@ -20,7 +20,7 @@ type Unit = {
+     connection: "online" | "stale" | "offline";
+     boot_id?: string | null;
+     telemetry_seq?: number | null;
+-    sensor_mode?: "switch" | "hx711" | null;
++    sensor_mode?: "hx711" | null;
+     slots: Slot[];
+   };
+ };
+@@ -32,7 +32,7 @@ const slotCodes = [
+ // Firmware reports disabled channels; do not hide healthy channels on other units.
+ 
+ // Calibrated grams when available; otherwise display the ESP bench estimate.
+-// The bench estimate is visualization-only and does not enable real workflows.
++// Bench estimates are approximate; movement status is computed by the Pi.
+ function liveGrams(slot: Slot | undefined): { value: number; estimated: boolean } | null {
+   if (!slot?.ready || !slot.tare_ready || slot.fault) return null;
+   if (typeof slot.grams === "number" && Number.isFinite(slot.grams)) {
+diff --git a/frontend/app/kiosk/_components/ItemLocationScreen.tsx b/frontend/app/kiosk/_components/ItemLocationScreen.tsx
+index 06aa9f4..b7977e1 100644
+--- a/frontend/app/kiosk/_components/ItemLocationScreen.tsx
++++ b/frontend/app/kiosk/_components/ItemLocationScreen.tsx
+@@ -19,11 +19,11 @@ export default function ItemLocationScreen() {
+   const synchronizing = kiosk.locallyCompleted && kiosk.syncPending;
+   const doorOpen = kiosk.hardwareOnline === true && kiosk.hardwareDoor === "open";
+   const awaitingValidation = provisional && kiosk.hardwareOnline === true && kiosk.hardwareDoor === "closed";
+-  const switchDetail = kiosk.assignedPresent === null
++  const movementDetail = kiosk.assignedPresent === null
+     ? `Waiting for ${retrieval.slot_code} weight movement data`
+     : `${retrieval.slot_code}: ${kiosk.assignedPresent ? "item removal not detected" : "item movement detected"}`;
+   const sensorDetail = kiosk.assignedMovementStatus
+-    ? `${switchDetail}; sensor ${kiosk.assignedMovementStatus}` : switchDetail;
++    ? `${movementDetail}; sensor ${kiosk.assignedMovementStatus}` : movementDetail;
+   return <><FlowHeading flow="retrieve" current={3} title="Retrieve your item" subtitle={doorOpen ? `The ${section.toLowerCase()} door is unlocked. Lift your item from ${retrieval.slot_code}.` : `Your item is in ${retrieval.slot_code}. Wait for the door to open before lifting it.`} />
+     <div className="kiosk-grid"><CompartmentMap slots={kiosk.slots} assignedCode={retrieval.slot_code} section={section} />
+       <section className="kiosk-card flex flex-col p-4 sm:p-5"><span className="kiosk-pill w-fit">POSITION {retrieval.slot_code}</span>
+diff --git a/frontend/app/kiosk/_components/PlacementScreen.tsx b/frontend/app/kiosk/_components/PlacementScreen.tsx
+index efba3d7..1271457 100644
+--- a/frontend/app/kiosk/_components/PlacementScreen.tsx
++++ b/frontend/app/kiosk/_components/PlacementScreen.tsx
+@@ -17,11 +17,11 @@ export default function PlacementScreen() {
+   const synchronizing = kiosk.locallyCompleted && kiosk.syncPending;
+   const doorOpen = kiosk.hardwareOnline === true && kiosk.hardwareDoor === "open";
+   const awaitingValidation = provisional && kiosk.hardwareOnline === true && kiosk.hardwareDoor === "closed";
+-  const switchDetail = kiosk.assignedPresent === null
++  const movementDetail = kiosk.assignedPresent === null
+     ? `Waiting for ${assignment.slot_code} weight movement data`
+     : `${assignment.slot_code}: ${kiosk.assignedPresent ? "item movement detected" : "item placement not detected"}`;
+   const sensorDetail = kiosk.assignedMovementStatus
+-    ? `${switchDetail}; sensor ${kiosk.assignedMovementStatus}` : switchDetail;
++    ? `${movementDetail}; sensor ${kiosk.assignedMovementStatus}` : movementDetail;
+   return <><FlowHeading flow="found" current={3} title={awaitingValidation ? "Checking item placement" : doorOpen ? `${section} door is unlocked` : "Waiting for storage door"} subtitle={awaitingValidation ? `The door is closed. SAULI is verifying the item in ${assignment.slot_code}.` : doorOpen ? `Place the item carefully in ${assignment.slot_code}, then close the door.` : `Your assigned position is ${assignment.slot_code}. Wait for the door to open before placing the item.`} />
+     <div className="kiosk-grid"><CompartmentMap slots={kiosk.slots} assignedCode={assignment.slot_code} section={section} />
+       <section className="kiosk-card flex flex-col p-4 sm:p-5"><span className="kiosk-pill w-fit">POSITION {assignment.slot_code}</span>
+diff --git a/frontend/app/kiosk/_components/SensorFeedbackModal.tsx b/frontend/app/kiosk/_components/SensorFeedbackModal.tsx
+index e5f6915..60f3b67 100644
+--- a/frontend/app/kiosk/_components/SensorFeedbackModal.tsx
++++ b/frontend/app/kiosk/_components/SensorFeedbackModal.tsx
+@@ -4,7 +4,7 @@ import Icon from "@/app/components/Icon";
+ import SensorSimulationControls from "./SensorSimulationControls";
+ 
+ /** Live, provisional sensor confirmation. The modal disappears automatically
+- * if an incorrect switch change triggers the higher-priority warning modal,
++ * if an incorrect weight movement triggers the higher-priority warning modal,
+  * if the assigned item is removed/returned, or when the door is closed. */
+ export default function SensorFeedbackModal({
+   kind, slotCode,
+diff --git a/frontend/app/kiosk/_hooks/kioskUnlockStatus.ts b/frontend/app/kiosk/_hooks/kioskUnlockStatus.ts
+index b43b381..0dd106e 100644
+--- a/frontend/app/kiosk/_hooks/kioskUnlockStatus.ts
++++ b/frontend/app/kiosk/_hooks/kioskUnlockStatus.ts
+@@ -56,7 +56,7 @@ export function resolveUnlockStatus(
+   return current;
+ }
+ 
+-/** Provisional feedback: never confuse a verified switch transition with
++/** Provisional feedback: never confuse a verified weight transition with
+  * post-close verification or a database-recorded completion. */
+ export function showProvisionalConfirmation(status: {
+   hardwareOnline: boolean | null;
+diff --git a/instruction.md b/instruction.md
+index fe264b4..dac405f 100644
+--- a/instruction.md
++++ b/instruction.md
+@@ -4,7 +4,7 @@ This guide uses the existing Raspberry Pi 4 checkout at `/home/sauli/sauli`, one
+ 
+ ## 1. Deploy the compatible application and schema
+ 
+-Commit and push the tested revision on the development PC. Apply only pending migrations in filename order to the intended Supabase project, including `supabase/migrations/202611070001_sauli_hardware_diagnostics.sql`, `supabase/migrations/202611090001_sauli_hardware_presence.sql`, `supabase/migrations/202611090002_sauli_door_gated_hardware_transactions.sql`, `supabase/migrations/202611110001_sauli_pending_presence_fail_closed.sql`, `supabase/migrations/202611110002_sauli_workflow_unlock_and_incident_corrections.sql`, and `supabase/migrations/202611130001_sauli_review_recovery_and_guidance.sql`. The door-gated migration adds transaction state and changes placement/retrieval finalization; the November 11 migrations update reconciliation on databases where the door-gated migration already ran. The November 11 workflow migration compares every ready slot in a fresh ESP snapshot with database state and raises a security incident for unexpected presence or absence. The November 13 migration limits audible guidance to active incidents and adds a guarded, audited rearm for a transaction whose door never opened. None of these migrations clears item records or registered kiosks. If `sauli_hardware_transactions` already exists, do not rerun the door-gated migration; apply only the unapplied follow-up migrations. Apply these before deploying the matching FastAPI and Pi controller revisions. Do not run either reset script as part of this upgrade. Keep `HARDWARE_TEST_ENABLED=false` for normal operation; it gates separate admin test pulses. The backend needs its existing Supabase service role configuration and kiosk/device authentication.
++Commit and push the tested revision on the development PC. Apply pending migrations in filename order; for an existing eight-sensor deployment apply `202612120007_sauli_hx711_only_completion.sql` after reviewing the migration history. It retires legacy presence RPCs and makes verified Pi HX711 completion authoritative. Keep the cabinet offline, finish pending transactions and preserve durable Pi queues before upgrading. Do not rerun applied migrations or reset data. Keep the existing device authentication, direct hardware configuration and `HARDWARE_TEST_ENABLED=false`.
+ 
+ On the Pi, preserve any local edits shown by `git status` before pulling. Do not clone over the existing checkout.
+ 
+@@ -35,7 +35,7 @@ These are **Pi BCM** assignments in the current controller. BCM24 main light and
+ 
+ Check BCM8/7 against SPI0 CE0/CE1 ownership. Reeds connect only to Pi GND and their respective inputs, never 5 V or 12 V. GPIO3 shutdown is already working on this unit; preserve its existing overlay and wiring. Pi shutdown does not disconnect the external 12 V supply.
+ 
+-Wire each **ESP32** presence switch between 3.3 V and its GPIO. HIGH means an item is present only while the switch remains held; LOW means absent.
++Wire the HX711 data lines to the listed ESP32 GPIOs and the shared clock to GPIO47. Keep the existing load-cell wiring and power configuration.
+ 
+ | Slot | ESP GPIO | Shift output | Bit |
+ | --- | ---: | --- | ---: |
+@@ -84,7 +84,7 @@ curl -fsS http://127.0.0.1:8765/state
+ journalctl -u sauli-pi-hardware.service -n 100 --no-pager
+ ```
+ 
+-The public frontend cannot connect to Pi loopback. The controller sends authenticated device telemetry and switch events to FastAPI. `/hardware-debug` live view is read-only; browser-local simulation does not actuate hardware. Do not run a second controller or use `uvicorn --reload` on the Pi.
++The public frontend cannot connect to Pi loopback. The controller sends authenticated HX711 workflow evidence to FastAPI. `/hardware-debug` is read-only. Do not run a second controller or use `uvicorn --reload` on the Pi.
+ 
+ ## 4. Build and flash the ESP32-S3
+ 
+@@ -98,13 +98,13 @@ python -m platformio run -t upload --upload-port COM5
+ python -m platformio device monitor --port COM5 --baud 115200
+ ```
+ 
+-Firmware defaults to maintained switch mode. HX711 code remains available behind `SAULI_SENSOR_MODE_HX711`; do not initialize both sensor modes on shared pins. After boot the ESP sends 12 initial snapshots. Allow all 12 to reach the backend before testing transitions. It debounces HIGH/LOW changes, retains events until Pi ACK, and accepts `OFF`, `STEADY_ON`, `NORMAL_BLINK`, and `SOS_BLINK` LED guidance. A 15-second Pi guidance timeout clears all LEDs. A restart snapshot reconciles physical presence but is deliberately **not** proof of a new placement or removal; an interrupted transaction needs operator review.
++Firmware defaults to `esp32-s3-n16r8-hx711-bench` (eight enabled channels). Use the full `esp32-s3-n16r8-hx711` environment only after restoring all 12 sensors and database availability. The ESP transmits HX711 readings, never item occupancy. The Pi derives movement from per-slot adaptive baselines. After reboot, a resting value is not proof of occupancy or a new movement. The existing LED guidance and 15-second timeout remain.
+ 
+-The USB Serial Monitor prints boot, switch, debounced presence, UART acknowledgment, lighting mode, and output-mask diagnostics. `SAULI_VERBOSE_DIAGNOSTICS` defaults to `1`; add `-DSAULI_VERBOSE_DIAGNOSTICS=0` to the PlatformIO `build_flags` to turn verbose logging off without changing sensor or lighting behavior. The Pi UART remains separate from USB Serial Monitor.
++The USB Serial Monitor prints boot, HX711 and lighting diagnostics. The Pi UART remains separate from USB Serial Monitor.
+ 
+ ## 5. Verify the workflow
+ 
+-First check Pi `/state` and `/hardware-debug` for a fresh heartbeat, ESP `hello`, all 12 switch states, and no GPIO faults. With outputs disabled, hold and release switches one at a time. Confirm the correct slot changes between present and absent. Test multiple switches and a Pi/ESP disconnect; stale/offline status must appear with no false placement or retrieval. Reconnect and wait for all snapshots. To check reboot monitoring, use a supervised test slot whose database state is known: restart the ESP while its switch disagrees with that state, wait for the fresh 12-slot snapshot and an empty Pi event queue, and confirm one active incident and SOS guidance for that slot. Repeated heartbeats must not duplicate the incident. Restore the switch to the database state and confirm the incident clears. Do this for both an unexpectedly present item in an available slot and an absent item in an occupied slot. Keep actuators disabled throughout this check.
++Check Pi `/state` and `/hardware-debug` for fresh HX711 telemetry, correct disabled slots, stable baselines and no GPIO faults. With actuators disabled, check each enabled sensor using controlled weight changes. Confirm that stale/offline readings do not become item events or completion evidence. Verify sensor reboot requires a new valid monitoring session.
+ 
+ If a transaction remains in `requires_review`, inspect its command, reed, presence, and incident history before taking action. An authorized administrator may call `POST /api/units/admin/{unit_id}/hardware-review/rearm` with a 20-500 character `reason` only when the door never opened and all guards pass: a fresh Pi and ESP snapshot, all 12 slots matching the database, both reeds closed, no active incident or pending command, and all outputs inactive. The route records the decision and returns the transaction to the pre-unlock state; it does not pulse a solenoid. If a guard fails, leave the transaction blocked and investigate. Do not edit transaction state directly in SQL. A historical Pi output fault remains a blocker until its cause is resolved and a fresh, fault-free controller heartbeat is available.
+ 
+@@ -112,7 +112,7 @@ For attended actuator testing, verify each output pin and polarity with a meter,
+ 
+ With a test item and empty assigned slot, capture and confirm two photos in `/kiosk`: main light should stay on throughout front and back capture and turn off during QR scanning or idle. Check backend command timestamps and Pi acknowledgments if illumination is delayed. The assigned slot should blink normally. Place the item in that slot while the correct group door is open: the kiosk should show a provisional result, and the slot and item must remain reserved. Remove it again while the door is open: the warning should return. Put it back, close the group door, and wait for a fresh ESP reading; only then should the slot become occupied and the matching job start. On another run, put an item in a wrong available slot: the wrong slot and assigned slot should show SOS and the Pi buzzer should sound. Remove that item, confirm both warnings clear, then place it correctly. Test two wrong slots to ensure clearing one does not clear the other. Also lift an existing item from an occupied slot during a deposit; confirm the wrong slot and assigned slot show SOS until the item is returned.
+ 
+-For retrieval, use an authorized one-time QR pass and check that the correct slot blinks normally. Remove an item from a different occupied slot: the **wrong** slot should show SOS, the correct slot should keep blinking, and the Pi buzzer should sound. Return it; verify the wrong slot resumes steady light and the buzzer stops. Lift the authorized item, then lift another item before closing the door; retrieval must remain provisional and the second lift must warn. Return the other item, close the correct group door, and wait for a fresh ESP reading. Confirm exactly one retrieval log, a released slot, and light off. A stale or disconnected reed, a Pi restart, an ESP reboot, missing presence events, or a contradictory slot reading must prevent completion and may require operator review. Switches indicate presence only; they cannot identify objects. Supervise these tests and reconcile contradictory switch/database states.
++For retrieval, use an authorized one-time QR pass. Verify the correct slot blinks, wrong-item movement warns, restoration clears the warning, and the intended item removal remains provisional until reed closure and verified post-close evidence. Verify exactly one retrieval record and released slot. Missing HX711 data, a reboot during monitoring or a contradictory occupancy state must not fabricate completion. Supervise these tests.
+ 
+ After a tested software update on the Pi:
+ 
+@@ -128,7 +128,7 @@ journalctl -u sauli-pi-hardware.service -n 100 --no-pager
+ 
+ ## Current hardware limits
+ 
+-Physical door-closed power cutoff for 5 V compartment lights is not implemented. An occupied slot remains steadily lit while powered. The power button is handled by the OS shutdown overlay, not a competing GPIO3 listener. A switch transition while both ESP and Pi are offline cannot be reconstructed from a baseline snapshot. HX711 calibration and weight-based confirmation remain future work. The backend verifies group-door closure, not an individual compartment door. Verify the full flow on the assembled cabinet before relying on it unattended.
++The backend verifies group-door closure, not individual compartment doors. Weight-change detection cannot identify an object or reconstruct movements that occurred while offline. Verify the actual cabinet, calibration, output safety and physical isolation of disabled slots before unattended use.
+ 
+ ## Diagnose a black screen or unexpected kiosk reload
+ 
+diff --git a/services/api/app/config.py b/services/api/app/config.py
+index 67b54b2..68c619c 100644
+--- a/services/api/app/config.py
++++ b/services/api/app/config.py
+@@ -70,7 +70,7 @@ class Settings(BaseSettings):
+     match_notification_min_score: float = Field(default=65, ge=0, le=100)
+     environment: str = "development"
+     hardware_test_enabled: bool = False
+-    hardware_transport: Literal["direct", "legacy"] = "direct"
++    hardware_transport: Literal["direct"] = "direct"
+     hardware_direct_devices: dict[str, DirectHardwareEndpoint] = Field(
+         default_factory=dict, repr=False
+     )
+diff --git a/services/api/app/repositories/supabase_kiosks.py b/services/api/app/repositories/supabase_kiosks.py
+index 09c2b44..bb46451 100644
+--- a/services/api/app/repositories/supabase_kiosks.py
++++ b/services/api/app/repositories/supabase_kiosks.py
+@@ -267,14 +267,6 @@ class SupabaseKioskRepository:
+         if result.get("error"):
+             raise ServiceError("HARDWARE_RECONCILIATION_FAILED", "Hardware state could not be reconciled.", 503)
+ 
+-    async def apply_hardware_presence(self, device: dict, event: dict) -> dict:
+-        return await self.rpc("sauli_apply_hardware_presence", {
+-            "p_device_id": device["id"], "p_event_id": event["event_id"],
+-            "p_boot_id": event["boot_id"], "p_sequence": event["seq"],
+-            "p_slot_code": event["slot"], "p_kind": event["kind"],
+-            "p_present": event["present"],
+-        })
+-
+     async def hardware_guidance(self, device: dict) -> dict:
+         # This RPC only reads slot, incident, and workflow state. A dropped
+         # response cannot have changed the database, so bounded retry is safe.
+@@ -428,30 +420,21 @@ class SupabaseKioskRepository:
+ 
+     async def hardware_workflow_event(self, device: dict, snapshot: dict,
+                                       presence: dict | None) -> dict:
+-        if self.hardware_transport != "legacy":
+-            if snapshot.get("local_incident_updates"):
+-                incident_result = await self.rpc("sauli_apply_direct_security_updates", {
+-                    "p_device_id": device["id"], "p_snapshot": snapshot,
+-                })
+-                if not isinstance(incident_result, dict) or incident_result.get("error"):
+-                    raise ServiceError("HARDWARE_INCIDENT_UPDATE_FAILED",
+-                                       "Security evidence could not be recorded.", 503)
+-                return incident_result
+-            rpc_name = ("sauli_reconcile_local_hardware_completion"
+-                        if (snapshot.get("local_completion") or {}).get("verified") is True
+-                        else "sauli_reconcile_direct_hardware_workflow")
+-            result = await self.rpc(rpc_name, {
++        if presence is not None or self.hardware_transport == "legacy":
++            raise ServiceError("LEGACY_HARDWARE_TRANSPORT_DISABLED",
++                               "Legacy item presence events have been retired.", 410)
++        if snapshot.get("local_incident_updates"):
++            incident_result = await self.rpc("sauli_apply_direct_security_updates", {
+                 "p_device_id": device["id"], "p_snapshot": snapshot,
+             })
+-            if not isinstance(result, dict):
+-                raise ServiceError("HARDWARE_RECONCILIATION_FAILED",
+-                                   "Hardware workflow state could not be reconciled.", 503)
+-            return result
+-        if presence is not None:
+-            presence_result = await self.apply_hardware_presence(device, presence)
+-            if presence_result.get("error"):
+-                return presence_result
+-        result = await self.rpc("sauli_reconcile_hardware_workflow", {
++            if not isinstance(incident_result, dict) or incident_result.get("error"):
++                raise ServiceError("HARDWARE_INCIDENT_UPDATE_FAILED",
++                                   "Security evidence could not be recorded.", 503)
++            return incident_result
++        rpc_name = ("sauli_reconcile_local_hardware_completion"
++                    if (snapshot.get("local_completion") or {}).get("verified") is True
++                    else "sauli_reconcile_direct_hardware_workflow")
++        result = await self.rpc(rpc_name, {
+             "p_device_id": device["id"], "p_snapshot": snapshot,
+         })
+         if not isinstance(result, dict):
+@@ -716,8 +699,8 @@ class SupabaseKioskRepository:
+                             "telemetry_seq": telemetry.get("seq"),
+                             "frame_errors": esp.get("frame_errors", 0),
+                             "error": esp.get("error"),
+-                            "sensor_mode": telemetry.get("sensor_mode"),
+-                            "slots": telemetry.get("slots", [])},
++                            "sensor_mode": "hx711" if telemetry.get("sensor_mode") == "hx711" else None,
++                            "slots": telemetry.get("slots", []) if telemetry.get("sensor_mode") == "hx711" else []},
+                     "events": snapshot.get("events", [])[:10],
+                 })
+             return {"units": result}
+@@ -755,8 +738,8 @@ class SupabaseKioskRepository:
+                         "telemetry_seq": telemetry.get("seq"),
+                         "frame_errors": esp.get("frame_errors", 0),
+                         "error": esp.get("error"),
+-                        "sensor_mode": telemetry.get("sensor_mode"),
+-                        "slots": telemetry.get("slots", [])},
++                        "sensor_mode": "hx711" if telemetry.get("sensor_mode") == "hx711" else None,
++                        "slots": telemetry.get("slots", []) if telemetry.get("sensor_mode") == "hx711" else []},
+                 "events": snapshot.get("events", [])[:10],
+             })
+         return {"units": result}
+diff --git a/services/api/app/routes/hardware.py b/services/api/app/routes/hardware.py
+index dd47fd8..b8820ff 100644
+--- a/services/api/app/routes/hardware.py
++++ b/services/api/app/routes/hardware.py
+@@ -40,6 +40,11 @@ class SlotReading(BaseModel):
+     grams: float | None = None
+     present: bool | None = None
+     calibrated: bool = False
++    tare_ready: bool = False
++    bench_estimated_grams: float | None = None
++    baseline_g: float | None = None
++    weight_change_g: float | None = None
++    movement_status: Literal["ready", "increased", "decreased", "unavailable"] | None = None
+     light_command: bool = False
+     fault: str | None = Field(default=None, max_length=40)
+ 
+@@ -48,10 +53,9 @@ class Telemetry(BaseModel):
+     model_config = ConfigDict(extra="ignore")
+     v: Literal[1]
+     type: Literal["telemetry"]
++    sensor_mode: Literal["hx711"] | None = None
+     seq: int = Field(ge=0)
+     uptime_ms: int = Field(ge=0)
+-    # Preserve the reported mode for the Supabase HX711 completion check.
+-    sensor_mode: Literal["hx711", "switch"] | None = None
+     slots: list[SlotReading] = Field(max_length=12)
+ 
+ 
+@@ -170,20 +174,11 @@ class TestCommand(BaseModel):
+     action: Literal["pulse_pocket", "pulse_medium"]
+ 
+ 
+-class PresenceEvent(BaseModel):
+-    model_config = ConfigDict(extra="forbid")
+-    event_id: str = Field(pattern=r"^[a-zA-Z0-9_-]{1,80}$")
+-    boot_id: str = Field(pattern=r"^[a-zA-Z0-9_-]{1,40}$")
+-    seq: int = Field(ge=1)
+-    slot: str = Field(pattern=r"^(P-0[1-8]|M-0[1-4])$")
+-    kind: Literal["SENSOR_SNAPSHOT", "ITEM_PRESENT", "ITEM_REMOVED"]
+-    present: bool
+-
+-
+ class WorkflowEvent(BaseModel):
+     model_config = ConfigDict(extra="forbid")
+     snapshot: HardwareSnapshot
+-    presence: PresenceEvent | None = None
++    # Old queued events are explicitly refused, never interpreted as movement.
++    presence: dict[str, object] | None = None
+ 
+ 
+ class SensorSimulationRequest(BaseModel):
+@@ -201,58 +196,28 @@ class CaptureLightRequest(BaseModel):
+ 
+ @router.post("/heartbeat")
+ async def heartbeat(request: Request, payload: Heartbeat, device: Device):
+-    if request.app.state.settings.hardware_transport == "direct":
+-        raise ServiceError(
+-            "LEGACY_HARDWARE_TRANSPORT_DISABLED",
+-            "Periodic hardware transport is disabled in direct mode.",
+-            410,
+-        )
+-    await request.app.state.kiosks.hardware_heartbeat(
+-        device, payload.snapshot.model_dump(mode="json"))
+-    guidance = await request.app.state.kiosks.hardware_guidance(device)
+-    # Claim is a state-changing RPC. Keep it last: if guidance fails, the Pi
+-    # must not lose a claimed command in a 503 response.
+-    # A failed presence upload must not block heartbeat, but a command cannot
+-    # be claimed until those sensor transitions are reconciled in the database.
+-    commands = (await request.app.state.kiosks.claim_hardware_commands(device)
+-                if payload.snapshot.pending_presence_count == 0 else [])
+-    return {"device_id": device["id"], "commands": commands, "guidance": guidance}
++    raise ServiceError("LEGACY_HARDWARE_TRANSPORT_DISABLED",
++                       "Periodic hardware transport has been retired.", 410)
+ 
+ 
+ @router.post("/presence")
+-async def presence(request: Request, payload: PresenceEvent, device: Device):
+-    if request.app.state.settings.hardware_transport == "direct":
+-        raise ServiceError(
+-            "LEGACY_HARDWARE_TRANSPORT_DISABLED",
+-            "Routine sensor transport is disabled in direct mode.",
+-            410,
+-        )
+-    if payload.kind == "ITEM_PRESENT" and not payload.present or payload.kind == "ITEM_REMOVED" and payload.present:
+-        raise ServiceError("INVALID_SENSOR_EVENT", "The sensor event is inconsistent.", 422)
+-    result = await request.app.state.kiosks.apply_hardware_presence(device, payload.model_dump())
+-    if result.get("error"):
+-        raise ServiceError("SENSOR_EVENT_REJECTED", "The sensor event could not be recorded.", 422)
+-    return result
++async def presence(device: Device):
++    raise ServiceError("LEGACY_HARDWARE_TRANSPORT_DISABLED",
++                       "Legacy item presence events have been retired.", 410)
+ 
+ 
+ @router.post("/workflow-event")
+ async def workflow_event(request: Request, payload: WorkflowEvent, device: Device):
+-    presence_data = payload.presence.model_dump() if payload.presence else None
+-    if presence_data and (
+-        presence_data["kind"] == "ITEM_PRESENT" and not presence_data["present"]
+-        or presence_data["kind"] == "ITEM_REMOVED" and presence_data["present"]
+-    ):
+-        raise ServiceError("INVALID_SENSOR_EVENT", "The sensor event is inconsistent.", 422)
++    if payload.presence is not None:
++        raise ServiceError("LEGACY_HARDWARE_TRANSPORT_DISABLED",
++                           "Legacy item presence events have been retired.", 410)
+     result = await request.app.state.kiosks.hardware_workflow_event(
+-        device, payload.snapshot.model_dump(mode="json"), presence_data,
++        device, payload.snapshot.model_dump(mode="json"), None,
+     )
+     if result.get("error"):
+         raise ServiceError("HARDWARE_EVENT_REJECTED",
+                            "The workflow event could not be reconciled.", 422)
+-    if request.app.state.settings.hardware_transport == "direct":
+-        return result
+-    guidance = await request.app.state.kiosks.hardware_guidance(device)
+-    return {**result, "guidance": guidance}
++    return result
+ 
+ 
+ @router.get("/workflow")
+@@ -285,14 +250,8 @@ async def capture_light(request: Request, payload: CaptureLightRequest, kiosk: K
+ 
+ @router.post("/ack")
+ async def acknowledge(request: Request, payload: Ack, device: Device):
+-    if request.app.state.settings.hardware_transport == "direct":
+-        raise ServiceError(
+-            "LEGACY_HARDWARE_TRANSPORT_DISABLED",
+-            "Database command acknowledgments are disabled in direct mode.",
+-            410,
+-        )
+-    return {"ok": await request.app.state.kiosks.ack_hardware_command(
+-        device, str(payload.id), payload.status, payload.code)}
++    raise ServiceError("LEGACY_HARDWARE_TRANSPORT_DISABLED",
++                       "Database command acknowledgments have been retired.", 410)
+ 
+ 
+ @router.get("/public")
+diff --git a/services/api/tests/test_direct_hardware.py b/services/api/tests/test_direct_hardware.py
+index 34e4f25..b700019 100644
+--- a/services/api/tests/test_direct_hardware.py
++++ b/services/api/tests/test_direct_hardware.py
+@@ -690,10 +690,7 @@ def test_direct_workflow_event_uses_snapshot_rpc_without_presence_baseline():
+ 
+     repository.rpc = rpc
+     result = asyncio.run(repository.hardware_workflow_event(
+-        device, hardware_snapshot(), {
+-            "event_id": "boot-1", "boot_id": "boot", "seq": 1,
+-            "slot": "P-01", "kind": "ITEM_PRESENT", "present": True,
+-        }))
++        device, hardware_snapshot(), None))
+     assert result["finalized"] is True
+     assert [name for name, _ in calls] == ["sauli_reconcile_direct_hardware_workflow"]
+     assert calls[0][1] == {"p_device_id": device["id"],
+diff --git a/services/api/tests/test_hardware.py b/services/api/tests/test_hardware.py
+index 99ea4db..09bc396 100644
+--- a/services/api/tests/test_hardware.py
++++ b/services/api/tests/test_hardware.py
+@@ -47,40 +47,6 @@ def test_direct_local_workflow_fields_validate_and_preserve_completion():
+     assert parsed["local_warning"]["locally_completed"] is True
+     assert parsed["local_warning"]["workflow_id"] == row["local_warning"]["workflow_id"]
+     assert parsed["local_completion"] == row["local_completion"]
+-
+-
+-@pytest.mark.parametrize("sensor_mode", ["hx711", "switch", None])
+-def test_workflow_event_preserves_sensor_mode_for_completion_rpc(sensor_mode):
+-    device = {"id": str(uuid4()), "unit_id": str(uuid4())}
+-    app = create_app(Settings(supabase_url=None, supabase_service_role_key=None,
+-                              emailjs_enabled=False, hardware_transport="direct"))
+-    app.dependency_overrides[get_device] = lambda: device
+-    repository = SupabaseKioskRepository(None, hardware_transport="direct")
+-    calls = []
+-
+-    async def rpc(name, params):
+-        calls.append((name, params))
+-        return {"phase": "completed", "finalized": True}
+-
+-    repository.rpc = rpc
+-    app.state.kiosks = repository
+-    data = snapshot()
+-    telemetry = {"v": 1, "type": "telemetry", "seq": 42,
+-                 "uptime_ms": 500, "slots": []}
+-    if sensor_mode is not None:
+-        telemetry["sensor_mode"] = sensor_mode
+-    data["esp"] = {"connection": "online", "telemetry": telemetry}
+-    data["local_completion"] = {"verified": True,
+-                                "sensor_source": "esp32_hx711_bench_partial"}
+-    with TestClient(app) as client:
+-        response = client.post("/api/hardware/workflow-event", json={"snapshot": data})
+-    assert response.status_code == 200
+-    assert len(calls) == 1
+-    name, params = calls[0]
+-    assert name == "sauli_reconcile_local_hardware_completion"
+-    forwarded = params["p_snapshot"]
+-    assert forwarded["esp"]["telemetry"]["sensor_mode"] == sensor_mode
+-    assert forwarded["local_completion"] == data["local_completion"]
+ 
+ 
+ def test_legacy_heartbeat_preserves_unknown_pending_queue():
+@@ -101,164 +67,6 @@ def test_hardware_heartbeat_rejects_anonymous_and_simulated_payload():
+         assert client.post("/api/hardware/heartbeat", json={"snapshot": data}).status_code == 422
+ 
+ 
+-def test_authenticated_heartbeat_uses_bound_device_and_strips_untrusted_fields():
+-    device = {"id": str(uuid4()), "unit_id": str(uuid4())}
+-    app = create_app(Settings(supabase_url=None, supabase_service_role_key=None,
+-                              emailjs_enabled=False, hardware_transport="legacy"))
+-    app.dependency_overrides[get_device] = lambda: device
+-
+-    class Kiosks:
+-        async def hardware_heartbeat(self, incoming, data):
+-            assert incoming == device
+-            assert "secret" not in data
+-            assert data["sequence"] == 42
+-            assert data["observed_at"] == "2026-11-07T12:00:00Z"
+-            assert data["pi"]["lock_feedback"] == "unavailable"
+-            assert data["events"][0]["kind"] == "command_completed"
+-            assert "private_note" not in data["events"][0]
+-            assert data["esp"]["boot_id"] == "boot_123"
+-            assert data["esp"]["telemetry_at"] == "2026-11-07T12:00:00Z"
+-            assert data["pending_presence_count"] == 2
+-
+-        async def claim_hardware_commands(self, incoming):
+-            raise AssertionError("A heartbeat with pending presence must not claim commands")
+-
+-        async def hardware_guidance(self, incoming):
+-            assert incoming == device
+-            return {"modes": {"P-01": "OFF"}, "buzzer": False}
+-
+-    app.state.kiosks = Kiosks()
+-    data = snapshot()
+-    data["secret"] = "must-be-dropped"
+-    data["sequence"] = 42
+-    data["observed_at"] = "2026-11-07T12:00:00Z"
+-    data["esp"]["boot_id"] = "boot_123"
+-    data["esp"]["telemetry_at"] = "2026-11-07T12:00:00Z"
+-    data["pending_presence_count"] = 2
+-    data["events"] = [{"at": "2026-11-07T12:00:00Z", "kind": "command_completed",
+-                       "command_id": str(uuid4()), "private_note": "must-be-dropped"}]
+-    with TestClient(app) as client:
+-        response = client.post("/api/hardware/heartbeat", json={"snapshot": data})
+-    assert response.status_code == 200
+-    assert response.json() == {"device_id": device["id"], "commands": [],
+-                               "guidance": {"modes": {"P-01": "OFF"}, "buzzer": False}}
+-
+-
+-def test_fresh_reboot_snapshot_is_reconciled_before_alarm_guidance():
+-    device = {"id": str(uuid4()), "unit_id": str(uuid4())}
+-    app = create_app(Settings(supabase_url=None, supabase_service_role_key=None,
+-                              emailjs_enabled=False, hardware_transport="legacy"))
+-    app.dependency_overrides[get_device] = lambda: device
+-    calls = []
+-    slots = [
+-        {"code": code, "ready": True, "calibrated": True,
+-         "present": code != "P-01", "fault": None}
+-        for code in [*(f"P-{number:02d}" for number in range(1, 9)),
+-                     *(f"M-{number:02d}" for number in range(1, 5))]
+-    ]
+-
+-    class Kiosks:
+-        async def hardware_heartbeat(self, incoming, data):
+-            calls.append("reconcile")
+-            assert incoming == device
+-            assert data["esp"]["boot_id"] == "reboot_2"
+-            assert data["esp"]["connection"] == "online"
+-            observed = data["esp"]["telemetry"]["slots"]
+-            assert len(observed) == 12
+-            assert [(row["code"], row["present"], row["ready"]) for row in observed] == [
+-                (row["code"], row["present"], row["ready"]) for row in slots]
+-            assert data["pending_presence_count"] == 0
+-
+-        async def claim_hardware_commands(self, incoming):
+-            calls.append("claim")
+-            assert incoming == device
+-            return []
+-
+-        async def hardware_guidance(self, incoming):
+-            calls.append("guidance")
+-            assert incoming == device
+-            return {"modes": {"P-01": "SOS_BLINK"}, "buzzer": True}
+-
+-    app.state.kiosks = Kiosks()
+-    data = snapshot()
+-    data["esp"] = {"connection": "online", "boot_id": "reboot_2",
+-                   "telemetry_at": datetime.now(UTC).isoformat(),
+-                   "telemetry": {"v": 1, "type": "telemetry", "seq": 1,
+-                                 "uptime_ms": 500, "slots": slots}}
+-    data["pending_presence_count"] = 0
+-    with TestClient(app) as client:
+-        response = client.post("/api/hardware/heartbeat", json={"snapshot": data})
+-    assert response.status_code == 200
+-    assert calls == ["reconcile", "guidance", "claim"]
+-    assert response.json()["guidance"] == {"modes": {"P-01": "SOS_BLINK"}, "buzzer": True}
+-
+-
+-def test_guidance_outage_does_not_claim_an_unlock_command():
+-    device = {"id": str(uuid4()), "unit_id": str(uuid4())}
+-    app = create_app(Settings(supabase_url=None, supabase_service_role_key=None,
+-                              emailjs_enabled=False, hardware_transport="legacy"))
+-    app.dependency_overrides[get_device] = lambda: device
+-    calls = []
+-
+-    class Kiosks:
+-        async def hardware_heartbeat(self, incoming, _snapshot):
+-            assert incoming == device
+-            calls.append("reconcile")
+-
+-        async def hardware_guidance(self, incoming):
+-            assert incoming == device
+-            calls.append("guidance")
+-            raise ServiceError("SUPABASE_UNAVAILABLE", "Hardware service is unavailable.", 503)
+-
+-        async def claim_hardware_commands(self, _incoming):
+-            calls.append("claim")
+-            return [{"id": str(uuid4()), "kind": "unlock"}]
+-
+-    app.state.kiosks = Kiosks()
+-    with TestClient(app) as client:
+-        response = client.post("/api/hardware/heartbeat", json={"snapshot": snapshot()})
+-    assert response.status_code == 503
+-    assert calls == ["reconcile", "guidance"]
+-
+-
+-def test_heartbeat_claims_queued_command_after_transient_503():
+-    device = {"id": str(uuid4()), "unit_id": str(uuid4())}
+-    command_id = str(uuid4())
+-    app = create_app(Settings(supabase_url=None, supabase_service_role_key=None,
+-                              emailjs_enabled=False, hardware_transport="legacy"))
+-    app.dependency_overrides[get_device] = lambda: device
+-    calls = []
+-
+-    class Kiosks:
+-        async def hardware_heartbeat(self, incoming, data):
+-            assert incoming == device
+-            assert data["pending_presence_count"] == 0
+-            calls.append("reconcile")
+-            if calls.count("reconcile") == 1:
+-                raise ServiceError("SUPABASE_UNAVAILABLE", "Hardware service is unavailable.", 503)
+-
+-        async def hardware_guidance(self, incoming):
+-            assert incoming == device
+-            calls.append("guidance")
+-            return {"modes": {}, "buzzer": False}
+-
+-        async def claim_hardware_commands(self, incoming):
+-            assert incoming == device
+-            calls.append("claim")
+-            return [{"id": command_id, "action": "pulse_pocket"}]
+-
+-    app.state.kiosks = Kiosks()
+-    data = snapshot()
+-    data["pending_presence_count"] = 0
+-    with TestClient(app) as client:
+-        first = client.post("/api/hardware/heartbeat", json={"snapshot": data})
+-        second = client.post("/api/hardware/heartbeat", json={"snapshot": data})
+-    assert first.status_code == 503
+-    assert second.status_code == 200
+-    assert second.json()["commands"] == [{"id": command_id, "action": "pulse_pocket"}]
+-    assert calls == ["reconcile", "reconcile", "guidance", "claim"]
+-
+-
+ def test_hardware_guidance_retries_read_error_without_replaying_commands(monkeypatch):
+     monkeypatch.setattr("app.repositories.supabase_kiosks.time.sleep", lambda _seconds: None)
+     unit_id = str(uuid4())
+@@ -331,29 +139,6 @@ def test_public_status_is_read_only_and_admin_control_disabled_by_default():
+             "device_id": str(uuid4()), "action": "pulse_pocket"}).status_code in (401, 403)
+ 
+ 
+-def test_presence_events_are_device_scoped_and_validate_transitions():
+-    device = {"id": str(uuid4()), "unit_id": str(uuid4())}
+-    app = create_app(Settings(supabase_url=None, supabase_service_role_key=None,
+-                              emailjs_enabled=False, hardware_transport="legacy"))
+-    class Kiosks:
+-        async def device_from_credential(self, _credential):
+-            return None
+-        async def apply_hardware_presence(self, incoming, event):
+-            assert incoming == device
+-            assert event == {"event_id": "boot-1", "boot_id": "boot", "seq": 1,
+-                             "slot": "P-01", "kind": "ITEM_PRESENT", "present": True}
+-            return {"ok": True, "duplicate": False}
+-    app.state.kiosks = Kiosks()
+-    payload = {"event_id": "boot-1", "boot_id": "boot", "seq": 1,
+-               "slot": "P-01", "kind": "ITEM_PRESENT", "present": True}
+-    with TestClient(app) as client:
+-        assert client.post("/api/hardware/presence", json=payload).status_code == 403
+-        app.dependency_overrides[get_device] = lambda: device
+-        assert client.post("/api/hardware/presence", json=payload).json()["ok"] is True
+-        assert client.post("/api/hardware/presence", json={**payload, "present": False}).status_code == 422
+-        assert client.post("/api/hardware/presence", json={**payload, "slot": "P-09"}).status_code == 422
+-
+-
+ def test_workflow_and_capture_light_require_kiosk_session():
+     kiosk = {"id": str(uuid4()), "unit_id": str(uuid4())}
+     item_id = str(uuid4())
+@@ -625,3 +410,52 @@ def test_unlock_retry_routes_forward_the_correct_kiosk_identity():
+             "status": "pending",
+         }
+     assert calls == [(kiosk, item_id, None, {}), (kiosk, None, session_id, {})]
++
++
++def test_retired_presence_endpoint_cannot_mutate_records():
++    app = create_app(Settings(supabase_url=None, supabase_service_role_key=None,
++                              emailjs_enabled=False))
++    app.dependency_overrides[get_device] = lambda: {"id": str(uuid4()), "unit_id": str(uuid4())}
++    class Kiosks:
++        def __getattr__(self, name):
++            raise AssertionError(f"Retired sensor path called {name}")
++    app.state.kiosks = Kiosks()
++    with TestClient(app) as client:
++        assert client.post("/api/hardware/presence", json={}).status_code == 410
++        assert client.post("/api/hardware/heartbeat", json={"snapshot": snapshot()}).status_code == 410
++        event = {"event_id": "boot-1", "boot_id": "boot", "seq": 1,
++                 "slot": "P-01", "kind": "ITEM_PRESENT", "present": True}
++        assert client.post("/api/hardware/workflow-event", json={"snapshot": snapshot(),
++                           "presence": event}).status_code == 410
++
++
++def test_hx711_completion_metadata_survives_api_validation_and_rpc():
++    device = {"id": str(uuid4()), "unit_id": str(uuid4())}
++    app = create_app(Settings(supabase_url=None, supabase_service_role_key=None,
++                              emailjs_enabled=False))
++    app.dependency_overrides[get_device] = lambda: device
++    repository = SupabaseKioskRepository(None, hardware_transport="direct")
++    calls = []
++    async def rpc(name, params):
++        calls.append((name, params))
++        return {"phase": "completed", "finalized": True}
++    repository.rpc = rpc
++    app.state.kiosks = repository
++    data = snapshot()
++    data["esp"] = {"connection": "online", "telemetry": {
++        "v": 1, "type": "telemetry", "seq": 42, "uptime_ms": 500, "sensor_mode": "hx711",
++        "slots": [{"code": "P-01", "ready": True, "tare_ready": True,
++                   "bench_estimated_grams": 5.0, "baseline_g": 0.0,
++                   "weight_change_g": 5.0, "movement_status": "increased", "present": True}]}}
++    data["local_completion"] = {"verified": True, "sensor_source": "esp32_hx711_bench_partial"}
++    with TestClient(app) as client:
++        assert client.post("/api/hardware/workflow-event", json={"snapshot": data}).status_code == 200
++        data["esp"]["telemetry"]["sensor_mode"] = "switch"
++        assert client.post("/api/hardware/workflow-event", json={"snapshot": data}).status_code == 422
++    assert len(calls) == 1
++    name, params = calls[0]
++    assert name == "sauli_reconcile_local_hardware_completion"
++    telemetry = params["p_snapshot"]["esp"]["telemetry"]
++    assert telemetry["sensor_mode"] == "hx711"
++    assert telemetry["slots"][0]["movement_status"] == "increased"
++    assert telemetry["slots"][0]["bench_estimated_grams"] == 5.0
+diff --git a/services/api/tests/test_hx711_only.py b/services/api/tests/test_hx711_only.py
+new file mode 100644
+index 0000000..0923680
+--- /dev/null
++++ b/services/api/tests/test_hx711_only.py
+@@ -0,0 +1,46 @@
++"""Exercise the real hardware router without requiring Ollama or live Supabase."""
++from types import SimpleNamespace
++
++from fastapi import FastAPI, Request
++from fastapi.responses import JSONResponse
++from fastapi.testclient import TestClient
++
++from app.auth.kiosk import get_device
++from app.core.errors import ServiceError
++from app.routes.hardware import router
++
++
++def test_hx711_only_router_preserves_evidence_and_retires_legacy_events():
++    app = FastAPI()
++    app.include_router(router)
++    app.dependency_overrides[get_device] = lambda: {"id": "device"}
++    calls = []
++
++    async def workflow(device, snapshot, presence):
++        calls.append(snapshot)
++        return {"finalized": True}
++
++    app.state.kiosks = SimpleNamespace(hardware_workflow_event=workflow)
++
++    @app.exception_handler(ServiceError)
++    async def service_error(request: Request, error: ServiceError):
++        return JSONResponse({"code": error.code}, status_code=error.status_code)
++
++    data = {"pi": {"mode": "real", "doors": {}, "outputs": {}},
++            "esp": {"connection": "online", "telemetry": {
++                "v": 1, "type": "telemetry", "sensor_mode": "hx711", "seq": 1,
++                "uptime_ms": 100, "slots": [{"code": "P-01", "ready": True,
++                    "movement_status": "increased", "weight_change_g": 5,
++                    "baseline_g": 0, "present": True}]}},
++            "local_completion": {"verified": True, "sensor_source": "esp32_hx711_bench_partial"}}
++    with TestClient(app) as client:
++        assert client.post('/api/hardware/workflow-event', json={'snapshot': data}).status_code == 200
++        assert calls[0]['esp']['telemetry']['sensor_mode'] == 'hx711'
++        assert calls[0]['esp']['telemetry']['slots'][0]['movement_status'] == 'increased'
++        assert calls[0]['local_completion'] == data['local_completion']
++        assert client.post('/api/hardware/presence', json={}).status_code == 410
++        assert client.post('/api/hardware/heartbeat', json={'snapshot': data}).status_code == 410
++        assert client.post('/api/hardware/workflow-event', json={'snapshot': data, 'presence': {'present': True}}).status_code == 410
++        data['esp']['telemetry']['sensor_mode'] = 'switch'
++        assert client.post('/api/hardware/workflow-event', json={'snapshot': data}).status_code == 422
++    assert len(calls) == 1
+diff --git a/services/pi-controller/src/sauli_pi/communication/esp32_serial.py b/services/pi-controller/src/sauli_pi/communication/esp32_serial.py
+index 17d15ad..7842947 100644
+--- a/services/pi-controller/src/sauli_pi/communication/esp32_serial.py
++++ b/services/pi-controller/src/sauli_pi/communication/esp32_serial.py
+@@ -44,6 +44,7 @@ class EspLink:
+             self.error = "serial_read_failed"
+             return []
+         messages = self.decoder.feed(data)
++        accepted = []
+         for message in messages:
+             self.last_seen = time.monotonic()
+             self.last_message = message
+@@ -55,10 +56,22 @@ class EspLink:
+                     self.telemetry_at = None
+                 self.boot_id = next_boot
+             if message["type"] == "telemetry":
++                if message.get("sensor_mode") != "hx711":
++                    self.last_telemetry = None
++                    self.last_telemetry_at = 0.0
++                    self.telemetry_at = None
++                    self.error = "hx711_mode_required"
++                    # Let the Pi invalidate any in-flight detector session;
++                    # the incompatible frame itself is never cached as data.
++                    accepted.append(message)
++                    continue
++                if self.error == "hx711_mode_required":
++                    self.error = None
+                 self.last_telemetry = message
+                 self.last_telemetry_at = self.last_seen
+                 self.telemetry_at = datetime.now(UTC).isoformat()
+-        return messages
++            accepted.append(message)
++        return accepted
+ 
+     async def send(self, message: dict) -> None:
+         if self.serial is None:
+diff --git a/services/pi-controller/src/sauli_pi/communication/protocol.py b/services/pi-controller/src/sauli_pi/communication/protocol.py
+index 021a76d..2d5118b 100644
+--- a/services/pi-controller/src/sauli_pi/communication/protocol.py
++++ b/services/pi-controller/src/sauli_pi/communication/protocol.py
+@@ -5,7 +5,7 @@ import json
+ VERSION = 1
+ MAX_FRAME = 4096
+ ALLOWED_TYPES = {"identify", "hello", "status", "ping", "pong", "telemetry", "command", "ack", "error",
+-                 "event", "event_ack", "snapshot"}
++                 "snapshot"}
+ 
+ 
+ class FrameError(ValueError):
+diff --git a/services/pi-controller/src/sauli_pi/hardware_service.py b/services/pi-controller/src/sauli_pi/hardware_service.py
+index 3783a57..f0e3393 100644
+--- a/services/pi-controller/src/sauli_pi/hardware_service.py
++++ b/services/pi-controller/src/sauli_pi/hardware_service.py
+@@ -9,7 +9,6 @@ import hmac
+ import json
+ import logging
+ import os
+-import re
+ import time
+ from collections import deque
+ from contextlib import asynccontextmanager
+@@ -39,7 +38,7 @@ class ExpectedSlot(BaseModel):
+ 
+ 
+ class SimulatedPresence(BaseModel):
+-    """Operator-only logical switch change; no physical GPIO or ESP writes."""
++    """Operator-only logical test movement; no physical GPIO or ESP writes."""
+     model_config = ConfigDict(extra="forbid")
+     workflow_id: UUID
+     assigned_slot: str = Field(pattern=r"^(P-0[1-8]|M-0[1-4])$")
+@@ -76,23 +75,6 @@ def log_event(event: str, **fields: object) -> None:
+     LOG.info("%s", json.dumps({"event": event, **fields}, sort_keys=True, separators=(",", ":")))
+ 
+ 
+-def valid_presence_event(event: dict) -> bool:
+-    """Match FastAPI's presence contract before an event enters the retry queue."""
+-    event_id = event.get("event_id")
+-    boot_id = event.get("boot_id")
+-    kind = event.get("kind")
+-    present = event.get("present")
+-    return (
+-        isinstance(event_id, str) and re.fullmatch(r"[a-zA-Z0-9_-]{1,80}", event_id) is not None
+-        and isinstance(boot_id, str) and re.fullmatch(r"[a-zA-Z0-9_-]{1,40}", boot_id) is not None
+-        and type(event.get("seq")) is int and event["seq"] >= 1
+-        and isinstance(event.get("slot"), str) and event["slot"] in PRESENCE_SLOTS
+-        and isinstance(kind, str) and kind in {"SENSOR_SNAPSHOT", "ITEM_PRESENT", "ITEM_REMOVED"}
+-        and isinstance(present, bool)
+-        and (kind == "SENSOR_SNAPSHOT" or present == (kind == "ITEM_PRESENT"))
+-    )
+-
+-
+ def load_hardware(path: Path) -> dict:
+     value = json.loads(path.read_text(encoding="utf-8"))
+     if value.get("mode") not in ("real", "simulation"):
+@@ -103,7 +85,7 @@ def load_hardware(path: Path) -> dict:
+     if value["sensor_simulation_enabled"] and (value["mode"] != "real"
+                                                 or value.get("command_transport", "direct") != "direct"):
+         raise ValueError("Sensor simulation requires real hardware in direct transport mode")
+-    # HX711 is opt-in firmware; no switch behavior is changed by these settings.
++    # HX711 is the sole hardware item detector.
+     for key, default, minimum, maximum in (
+         ("hx711_pocket_change_threshold_g", 4.0, 3.0, 5.0),
+         ("hx711_medium_change_threshold_g", 4.0, 3.0, 10.0),
+@@ -132,8 +114,8 @@ def load_hardware(path: Path) -> dict:
+         raise ValueError("Invalid hx711_slot_thresholds_g")
+     value["hx711_slot_thresholds_g"] = overrides
+     value["command_transport"] = value.get("command_transport", "direct")
+-    if value["command_transport"] not in {"direct", "legacy"}:
+-        raise ValueError("command_transport must be direct or legacy")
++    if value["command_transport"] != "direct":
++        raise ValueError("HX711 requires direct command transport")
+     if value.get("enable_actuators") and not value.get("output_polarity_verified"):
+         raise ValueError("Verify output polarity before enabling actuators")
+     test_channel = value.get("solenoid_led_test_channel")
+@@ -217,14 +199,12 @@ class HardwareService:
+         self._observed_at: str | None = None
+         self._publish_signal = asyncio.Event()
+         self._pending_acks: deque[dict] = deque()
+-        self._pending_presence: dict[str, dict] = {}
+         self._direct_events: deque[dict] = deque(maxlen=128)
+         self._security_events: deque[dict] = deque(maxlen=64)
+         self._direct_event_signal = asyncio.Event()
+         self._completion_snapshot_pending = False
+         self._boot_recovery_snapshot_pending = (
+             settings.get("command_transport", "legacy") == "direct")
+-        self._presence_upload_failed = False
+         self._last_unlock: dict | None = None
+         incident_name = settings.get("direct_incident_queue_file")
+         self._incident_queue_file = Path(incident_name) if incident_name else None
+@@ -253,8 +233,6 @@ class HardwareService:
+         self._last_guidance_sent = 0.0
+         self._last_esp_connection = False
+         self._esp_online = False
+-        self._logged_presence_ids: deque[str] = deque(maxlen=256)
+-        self._logged_presence_set: set[str] = set()
+         self._buzzer_started: float | None = None
+         # Short non-blocking acknowledgment after authorized solenoid activation.
+         # An incident warning remains in control of the buzzer afterward.
+@@ -770,19 +748,22 @@ class HardwareService:
+                 "warning": self._local_warning_snapshot()}
+ 
+     def _simulated_telemetry(self, telemetry: dict) -> dict:
+-        if (self._weight_monitor is None and
+-                (not self.settings.get("sensor_simulation_enabled", False)
+-                 or not self._simulated_presence)):
+-            return telemetry
+-        # Only logical occupancy is overlaid. Real raw readings, faults,
+-        # timestamps and physical door checks remain authoritative.
++        # Only the Pi detector may produce real logical occupancy. Old firmware
++        # and missing/invalid HX telemetry must never masquerade as presence.
+         copy = json.loads(json.dumps(telemetry))
+-        if self._weight_monitor is not None and copy.get("sensor_mode") == "hx711":
+-            self._weight_monitor.overlay(copy)
++        if copy.get("sensor_mode") != "hx711":
++            return {**copy, "slots": []}
+         for entry in copy.get("slots", []):
+-            code = entry.get("code")
+-            if code in self._simulated_presence:
+-                entry["present"] = self._simulated_presence[code]
++            if isinstance(entry, dict):
++                entry["present"] = None
++                entry["movement_status"] = "unavailable"
++        if self._weight_monitor is not None:
++            self._weight_monitor.overlay(copy)
++        if self.settings.get("sensor_simulation_enabled", False):
++            for entry in copy.get("slots", []):
++                code = entry.get("code")
++                if code in self._simulated_presence:
++                    entry["present"] = self._simulated_presence[code]
+         return copy
+ 
+     async def _observe_local_presence(self, slot: str, present: bool) -> None:
+@@ -794,6 +775,11 @@ class HardwareService:
+             await self._refresh_guidance()
+ 
+     async def _observe_local_telemetry(self, telemetry: dict) -> None:
++        if telemetry.get("sensor_mode") != "hx711":
++            if self._hx_session is not None:
++                self._hx_session.invalid = True
++            self._hx_monitor_error = "hx711_mode_required"
++            return
+         if (self._local_operation is not None and telemetry.get("sensor_mode") == "hx711"
+                 and self._hx_session is None):
+             # At unlock we may have caught the ESP before it finished startup
+@@ -861,8 +847,8 @@ class HardwareService:
+         observed = {row.get("code"): row for row in readings if isinstance(row, dict)}
+         if set(observed) != PRESENCE_SLOTS:
+             return None, "SENSOR_DATA_INCOMPLETE"
+-        monitor = self._hx_session if telemetry.get("sensor_mode") == "hx711" else None
+-        if telemetry.get("sensor_mode") == "hx711" and monitor is None:
++        monitor = self._hx_session
++        if telemetry.get("sensor_mode") != "hx711" or monitor is None:
+             return None, "SENSOR_DATA_INCOMPLETE"
+         if monitor is not None and monitor.settling:
+             return None, "SENSOR_SETTLING"
+@@ -913,7 +899,7 @@ class HardwareService:
+             "sensor_source": ("operator_simulation"
+                 if self.settings.get("sensor_simulation_enabled", False)
+                 else "esp32_hx711_bench_partial" if bench_missing
+-                else "esp32_hx711" if self._hx_session is not None else "esp32_switch"),
++                else "esp32_hx711"),
+         }, None
+ 
+     async def _try_local_completion(self, telemetry: dict) -> bool:
+@@ -1060,7 +1046,7 @@ class HardwareService:
+                 "backend": self.backend, "pi": self.gpio.snapshot(),
+                 "esp": esp,
+                 "events": self.events[:64],
+-                "pending_presence_count": 0 if self.direct_mode else len(self._pending_presence),
++                "pending_presence_count": 0,
+                 "last_unlock": self._last_unlock,
+                 # Persisted pre-activation validator rejections. Recovery also
+                 # checks matching command, closed reeds and no actuation proof.
+@@ -1325,47 +1311,6 @@ class HardwareService:
+                         await self.esp.send({"v": 1, "type": "snapshot"})
+                     except ConnectionError:
+                         self.event("esp_disconnected")
+-                elif message["type"] == "event":
+-                    event = {key: message.get(key) for key in
+-                             ("event_id", "boot_id", "seq", "slot", "kind", "present")}
+-                    if valid_presence_event(event):
+-                        if self.direct_mode:
+-                            await self._observe_local_presence(
+-                                event["slot"], self._simulated_presence.get(
+-                                    event["slot"], event["present"]))
+-                            # The local monitor has already consumed the event.
+-                            # Only genuine incident transitions enter the durable
+-                            # backend queue; routine sensor changes stay local.
+-                            try:
+-                                await self.esp.send({"v": 1, "type": "event_ack",
+-                                                     "event_id": event["event_id"]})
+-                            except ConnectionError:
+-                                self.event("esp_disconnected")
+-                            continue
+-                        if len(self._pending_presence) < 128 or event["event_id"] in self._pending_presence:
+-                            self._pending_presence[event["event_id"]] = event
+-                            self._publish_signal.set()
+-                            if (event["kind"] != "SENSOR_SNAPSHOT" and
+-                                    event["event_id"] not in self._logged_presence_set):
+-                                if len(self._logged_presence_ids) == self._logged_presence_ids.maxlen:
+-                                    self._logged_presence_set.discard(self._logged_presence_ids[0])
+-                                self._logged_presence_ids.append(event["event_id"])
+-                                self._logged_presence_set.add(event["event_id"])
+-                                log_event("presence_change", slot=event["slot"],
+-                                          previous=not event["present"], current=event["present"],
+-                                          event_id=event["event_id"])
+-                    else:
+-                        # An API 422 would otherwise block all later events and heartbeats.
+-                        # Discard the bad frame and ask the ESP for a fresh baseline.
+-                        self.esp.error = "invalid_presence_event"
+-                        self._changed()
+-                        event_id = event.get("event_id")
+-                        if isinstance(event_id, str) and 0 < len(event_id) <= 80:
+-                            try:
+-                                await self.esp.send({"v": 1, "type": "event_ack", "event_id": event_id})
+-                                await self.esp.send({"v": 1, "type": "snapshot"})
+-                            except ConnectionError:
+-                                self.event("esp_disconnected")
+                 else:
+                     self._changed()
+                     if self.direct_mode and message["type"] == "telemetry":
+@@ -1427,7 +1372,7 @@ class HardwareService:
+             queued = (self._security_events if security_event else self._direct_events)[0]
+             durable_completion = queued.get("durable") is True
+             payload = {"snapshot": queued.get("snapshot") or self.snapshot(),
+-                       "presence": queued.get("presence")}
++                       "presence": None}
+             try:
+                 result = await asyncio.to_thread(
+                     request_json, self.config.backend_url, "/api/hardware/workflow-event",
+@@ -1463,13 +1408,6 @@ class HardwareService:
+                             await self.esp.send({"v": 1, "type": "snapshot"})
+                         except ConnectionError:
+                             pass
+-                presence = queued.get("presence")
+-                if presence and self.esp.serial is not None:
+-                    try:
+-                        await self.esp.send({"v": 1, "type": "event_ack",
+-                                             "event_id": presence["event_id"]})
+-                    except ConnectionError:
+-                        pass
+                 if security_event:
+                     self._security_events.popleft()
+                     self._save_security_events()
+@@ -1530,31 +1468,6 @@ class HardwareService:
+                               status=self._pending_acks[0]["status"],
+                               accepted=isinstance(result, dict) and result.get("ok") is True)
+                     self._pending_acks.popleft()
+-                while self._pending_presence:
+-                    event_id, event = next(iter(self._pending_presence.items()))
+-                    operation = "presence"
+-                    operation_command_id = None
+-                    operation_slot = event["slot"]
+-                    try:
+-                        await asyncio.to_thread(request_json, self.config.backend_url,
+-                                                "/api/hardware/presence", event, self.credential)
+-                    except DeviceApiError as exc:
+-                        # Keep the event queued, but still send a heartbeat so
+-                        # the backend can observe the Pi and return guidance.
+-                        if not self._presence_upload_failed:
+-                            log_event("backend_communication_error", operation="presence",
+-                                      slot=operation_slot, status_code=exc.status_code)
+-                        self._presence_upload_failed = True
+-                        break
+-                    if self._presence_upload_failed:
+-                        log_event("presence_upload_recovered", slot=operation_slot)
+-                        self._presence_upload_failed = False
+-                    self._pending_presence.pop(event_id, None)
+-                    if self.esp.serial is not None:
+-                        try:
+-                            await self.esp.send({"v": 1, "type": "event_ack", "event_id": event_id})
+-                        except ConnectionError:
+-                            pass  # ESP resends; the backend deduplicates the event ID.
+                 sent_sequence = self._sequence
+                 operation = "heartbeat"
+                 operation_slot = None
+diff --git a/services/pi-controller/src/sauli_pi/hx711_presence.py b/services/pi-controller/src/sauli_pi/hx711_presence.py
+index 7d0ed4d..87e33b7 100644
+--- a/services/pi-controller/src/sauli_pi/hx711_presence.py
++++ b/services/pi-controller/src/sauli_pi/hx711_presence.py
+@@ -1,6 +1,6 @@
+ """Workflow-scoped HX711 changes. Never infer occupancy from boot-tared zero.
+ 
+-This is independent of door authorization and the switch code path.
++This is independent of door authorization.
+ The door can open without HX711 readiness. Only stable weight changes can
+ prove item movement, never a zero reading after boot tare. Bench estimates
+ are approximate, not sensor-specific calibrated grams.
+diff --git a/services/pi-controller/tests/test_direct_commands.py b/services/pi-controller/tests/test_direct_commands.py
+index 9e0c8de..1170be2 100644
+--- a/services/pi-controller/tests/test_direct_commands.py
++++ b/services/pi-controller/tests/test_direct_commands.py
+@@ -1,6 +1,7 @@
+ """Mocked GPIO proof for authenticated direct command delivery."""
+ 
+ import asyncio
++import copy
+ import base64
+ import hashlib
+ import hmac
+@@ -59,9 +60,11 @@ def make_service(tmp_path, device_id: str, *, mismatch: bool = False):
+          "present": False}
+         for number in range(1, 5)
+     ]
++    for row in slots:
++        row.update(grams=0.0, tare_ready=True, calibrated=True)
+     service.esp.last_telemetry = {
+         "v": 1, "type": "telemetry", "seq": 1,
+-        "uptime_ms": 100, "slots": slots,
++        "uptime_ms": 100, "sensor_mode": "hx711", "slots": slots,
+     }
+     return service, settings
+ 
+@@ -106,19 +109,23 @@ def set_door(service, door: str, state: str) -> None:
+     service.record_door_changes()
+ 
+ 
+-def final_telemetry(service, payload: dict, seq: int) -> dict:
++async def feed_weight(service, payload, *, moved=True, count=2):
++    """Feed distinct HX711 measurements through the actual Pi detector."""
+     assigned = payload["assigned_slot"]
+-    initial = {row["code"]: row["present"] for row in payload["expected_slots"]}
+-    initial[assigned] = not initial[assigned]
+-    telemetry = {
+-        "v": 1, "type": "telemetry", "seq": seq, "uptime_ms": 200,
+-        "slots": [{"code": code, "ready": True, "fault": None,
+-                   "present": initial[code]} for code in sorted(initial)],
+-    }
+-    service.esp.last_seen = time.monotonic()
+-    service.esp.last_telemetry_at = service.esp.last_seen
+-    service.esp.telemetry_at = datetime.now(UTC).isoformat()
+-    service.esp.last_telemetry = telemetry
++    initial = next(row["present"] for row in payload["expected_slots"]
++                   if row["code"] == assigned)
++    for _ in range(count):
++        telemetry = copy.deepcopy(service.esp.last_telemetry)
++        telemetry["seq"] += 1
++        for row in telemetry["slots"]:
++            row["present"] = None  # no raw firmware occupancy
++            if row["code"] == assigned and moved:
++                row["grams"] = -10.0 if initial else 10.0
++        service.esp.last_seen = time.monotonic()
++        service.esp.last_telemetry_at = service.esp.last_seen
++        service.esp.telemetry_at = datetime.now(UTC).isoformat()
++        service.esp.last_telemetry = telemetry
++        await service._observe_local_telemetry(telemetry)
+     return telemetry
+ 
+ 
+@@ -496,12 +503,12 @@ def test_local_post_close_verification_lowers_correct_gpio_before_backend(
+     target = operation == "deposit"
+ 
+     async def exercise():
+-        await service._observe_local_presence(assigned, target)
++        await feed_weight(service, payload)
+         assert service._local_operation["phase"] == "item_verified"
+         set_door(service, door, "closed")
+         assert service._local_operation["phase"] == "door_closed"
+         assert service.gpio.outputs[f"{door}_solenoid"] is True
+-        telemetry = final_telemetry(service, payload, seq=2)
++        telemetry = await feed_weight(service, payload, count=4)
+         await service._observe_local_telemetry(telemetry)
+         assert await service._try_local_completion(telemetry) is True
+ 
+@@ -521,9 +528,9 @@ def test_backend_outage_after_local_completion_keeps_gpio_low_and_event_durable(
+     set_door(service, "pocket", "open")
+ 
+     async def complete():
+-        await service._observe_local_presence("P-01", True)
++        await feed_weight(service, payload)
+         set_door(service, "pocket", "closed")
+-        telemetry = final_telemetry(service, payload, seq=3)
++        telemetry = await feed_weight(service, payload, count=4)
+         await service._observe_local_telemetry(telemetry)
+         await service._try_local_completion(telemetry)
+ 
+@@ -828,9 +835,9 @@ def test_reopened_reed_after_local_completion_never_generates_second_record(tmp_
+     set_door(service, "pocket", "open")
+ 
+     async def complete():
+-        await service._observe_local_presence("P-01", True)
++        await feed_weight(service, payload)
+         set_door(service, "pocket", "closed")
+-        telemetry = final_telemetry(service, payload, seq=2)
++        telemetry = await feed_weight(service, payload, count=4)
+         assert await service._try_local_completion(telemetry)
+         return [row for row in service._direct_events if row.get("durable")]
+ 
+@@ -858,9 +865,9 @@ def test_review_response_preserves_proven_local_completion_and_gate_low(tmp_path
+     set_door(service, "pocket", "open")
+ 
+     async def complete():
+-        await service._observe_local_presence("P-01", True)
++        await feed_weight(service, payload)
+         set_door(service, "pocket", "closed")
+-        telemetry = final_telemetry(service, payload, seq=3)
++        telemetry = await feed_weight(service, payload, count=4)
+         assert await service._try_local_completion(telemetry)
+ 
+     asyncio.run(complete())
+@@ -935,7 +942,7 @@ def test_operator_simulation_uses_pi_warning_and_postclose_rules(tmp_path):
+     async def mock_send(_message):
+         pass
+     service.esp.send = mock_send
+-    # The actual P-02 switch is stuck LOW, but a signed retrieval says it is occupied.
++    # The boot-tared P-02 reading does not imply occupancy; the signed retrieval says it is occupied.
+     payload = command(device_id, "pocket", "retrieval")
+     payload["assigned_slot"] = "P-02"
+     payload["expected_slots"][0]["present"] = False
+@@ -968,7 +975,8 @@ def test_operator_simulation_uses_pi_warning_and_postclose_rules(tmp_path):
+     assert snap["esp"]["telemetry"]["slots"][1]["present"] is False
+     # Finish only after actual door closure and a fresh ESP sequence.
+     set_door(service, "pocket", "closed")
+-    evidence, error = service._local_completion_evidence({**physical, "seq": 2})
++    telemetry = asyncio.run(feed_weight(service, payload, moved=False, count=4))
++    evidence, error = service._local_completion_evidence(telemetry)
+     assert error is None and evidence["sensor_source"] == "operator_simulation"
+     assert evidence["observed_slots"]["P-02"] is False
+ 
+@@ -1000,7 +1008,8 @@ def test_operator_simulated_deposit_warns_then_recovers_without_bypassing_reed(t
+     evidence, reason = service._local_completion_evidence({**service.esp.last_telemetry, "seq": 2})
+     assert evidence is None and reason == "LOCAL_WORKFLOW_NOT_CLOSED"
+     set_door(service, "medium", "closed")
+-    evidence, reason = service._local_completion_evidence({**service.esp.last_telemetry, "seq": 2})
++    telemetry = asyncio.run(feed_weight(service, payload, moved=False, count=4))
++    evidence, reason = service._local_completion_evidence(telemetry)
+     assert reason is None and evidence["observed_slots"]["M-01"] is True
+     assert evidence["sensor_source"] == "operator_simulation"
+     with pytest.raises(HTTPException):
+@@ -1102,3 +1111,21 @@ def test_hx711_unready_door_still_requires_valid_signed_grant_and_closed_reed(tm
+     assert result["status"] == "failed"
+     assert result["code"] == "door_not_closed"
+     assert service.gpio.outputs["pocket_solenoid"] is False
++
++
++@pytest.mark.parametrize("reported_mode", [None, "switch", "hx711"])
++def test_raw_boolean_without_weight_change_cannot_finalize(tmp_path, reported_mode):
++    service, _ = make_service(tmp_path, str(uuid4()))
++    payload = command(service.settings["device_id"], "pocket")
++    assert asyncio.run(service.execute_direct_command(payload))["status"] == "acked"
++    set_door(service, "pocket", "open")
++    frame = copy.deepcopy(service.esp.last_telemetry)
++    frame["sensor_mode"] = reported_mode
++    for seq in (2, 3):
++        frame["seq"] = seq
++        frame["slots"][0]["present"] = True
++        asyncio.run(service._observe_local_telemetry(frame))
++    assert not service._local_provisional
++    set_door(service, "pocket", "closed")
++    assert service._local_completion_evidence(frame)[0] is None
++    assert service.gpio.outputs["pocket_solenoid"] is True
+diff --git a/services/pi-controller/tests/test_hardware.py b/services/pi-controller/tests/test_hardware.py
+index b7431c5..ca9fbb8 100644
+--- a/services/pi-controller/tests/test_hardware.py
++++ b/services/pi-controller/tests/test_hardware.py
+@@ -20,7 +20,6 @@ from sauli_pi.hardware_service import (
+     HardwareService,
+     configure_logging,
+     load_hardware,
+-    valid_presence_event,
+ )
+ from sauli_pi.workflows.door import DoorWorkflow
+ 
+@@ -102,7 +101,7 @@ def test_esp_reboot_invalidates_prior_sensor_snapshot():
+         def __init__(self):
+             self.frames = [
+                 encode_frame({"v": 1, "type": "hello", "boot_id": "boot-a"}) +
+-                encode_frame({"v": 1, "type": "telemetry", "seq": 7, "slots": []}),
++                encode_frame({"v": 1, "type": "telemetry", "sensor_mode": "hx711", "seq": 7, "slots": []}),
+                 encode_frame({"v": 1, "type": "hello", "boot_id": "boot-b"}),
+             ]
+ 
+@@ -123,149 +122,6 @@ def test_esp_reboot_invalidates_prior_sensor_snapshot():
+     asyncio.run(exercise())
+ 
+ 
+-@pytest.mark.parametrize("queued_event", [False, True])
+-def test_reboot_snapshot_reaches_backend_after_queued_presence(monkeypatch, tmp_path: Path,
+-                                                               queued_event: bool):
+-    device = str(uuid4())
+-    config = Config("https://api.example.test", "https://app.example.test", "KIOSK-A",
+-                    "SAULI-A", tmp_path / "credential")
+-    settings = {"mode": "real", "device_id": device,
+-                "reed_closed_level": {"pocket": 0, "medium": 0},
+-                "output_active_high": {name: True for name in GPIOController.OUTPUTS},
+-                "enable_actuators": False, "telemetry_interval_seconds": 0.25,
+-                "telemetry_min_gap_seconds": 0.1}
+-    service = HardwareService(config, settings)
+-    service.esp.serial = object()
+-    service.esp.boot_id = "reboot_2"
+-    service.esp.last_seen = time.monotonic()
+-    service.esp.last_telemetry_at = service.esp.last_seen
+-    service.esp.telemetry_at = datetime.now(UTC).isoformat()
+-    slots = [{"code": code, "ready": True, "calibrated": True,
+-              "present": code != "P-01", "fault": None}
+-             for code in sorted({f"P-{number:02d}" for number in range(1, 9)} |
+-                                {f"M-{number:02d}" for number in range(1, 5)})]
+-    service.esp.last_telemetry = {"v": 1, "type": "telemetry", "seq": 1,
+-                                  "uptime_ms": 500, "slots": slots}
+-    if queued_event:
+-        service._pending_presence["reboot_2-1"] = {
+-            "event_id": "reboot_2-1", "boot_id": "reboot_2", "seq": 1,
+-            "slot": "P-01", "kind": "SENSOR_SNAPSHOT", "present": False}
+-    calls = []
+-    guidance_applied = asyncio.Event()
+-    modes = {row["code"]: "OFF" for row in slots}
+-    modes["P-01"] = "SOS_BLINK"
+-
+-    def fake_request(_origin, path, payload, _credential):
+-        calls.append((path, payload))
+-        if path == "/api/hardware/heartbeat":
+-            return {"commands": [], "guidance": {"modes": modes, "buzzer": True}}
+-        return {"ok": True}
+-
+-    async def fake_send(message):
+-        if message.get("action") == "set_all_lights":
+-            guidance_applied.set()
+-
+-    monkeypatch.setattr("sauli_pi.hardware_service.request_json", fake_request)
+-    service.esp.send = fake_send
+-
+-    async def exercise():
+-        publisher = asyncio.create_task(service._publish_loop())
+-        try:
+-            await asyncio.wait_for(guidance_applied.wait(), timeout=1)
+-        finally:
+-            publisher.cancel()
+-            await asyncio.gather(publisher, return_exceptions=True)
+-
+-    asyncio.run(exercise())
+-    paths = [path for path, _ in calls]
+-    assert paths == (["/api/hardware/presence"] if queued_event else []) + [
+-        "/api/hardware/heartbeat"]
+-    heartbeat = calls[-1][1]["snapshot"]
+-    assert heartbeat["esp"]["boot_id"] == "reboot_2"
+-    assert heartbeat["esp"]["connection"] == "online"
+-    assert heartbeat["esp"]["telemetry"]["slots"] == slots
+-    assert heartbeat["pending_presence_count"] == 0
+-    assert not any(service.gpio.outputs.values())
+-
+-
+-@pytest.mark.parametrize("door,pin", [("pocket", 27), ("medium", 23)])
+-def test_failed_presence_upload_does_not_starve_heartbeat_or_unlock(
+-        monkeypatch, tmp_path: Path, hardware_caplog, door: str, pin: int):
+-    device = str(uuid4())
+-    config = Config("https://api.example.test", "https://app.example.test", "KIOSK-A",
+-                    "SAULI-A", tmp_path / "credential")
+-    settings = {"mode": "real", "device_id": device,
+-                "reed_closed_level": {"pocket": 0, "medium": 0},
+-                "output_active_high": {name: True for name in GPIOController.OUTPUTS},
+-                "enable_actuators": True, "output_polarity_verified": True,
+-                "telemetry_interval_seconds": 0.25, "telemetry_min_gap_seconds": 0.1}
+-    service = HardwareService(config, settings)
+-    service.gpio = GPIOController(simulation=True,
+-                                  closed_level={"pocket": 0, "medium": 0},
+-                                  active_high={name: True for name in GPIOController.OUTPUTS},
+-                                  max_hold_seconds=300, allow_outputs=True)
+-    service.gpio.open()
+-    service.gpio.set_simulated_door(door, 0)
+-    service.gpio.doors[door].update(0, now=time.monotonic() + 0.1)
+-    service._pending_presence["boot_1-1"] = {
+-        "event_id": "boot_1-1", "boot_id": "boot_1", "seq": 1,
+-        "slot": "P-01" if door == "pocket" else "M-01",
+-        "kind": "SENSOR_SNAPSHOT", "present": False,
+-    }
+-    command_id = str(uuid4())
+-    command = {"id": command_id, "device_id": device,
+-               "action": f"pulse_{door}",
+-               "expires_at": (datetime.now(UTC) + timedelta(seconds=5)).isoformat()}
+-    presence_attempts = 0
+-    heartbeat_counts = []
+-    acknowledgments = []
+-
+-    def fake_request(_origin, path, payload, _credential):
+-        nonlocal presence_attempts
+-        if path == "/api/hardware/presence":
+-            presence_attempts += 1
+-            if presence_attempts == 1:
+-                raise DeviceApiError("private-provider-response-never-log", status_code=503)
+-            return {"ok": True}
+-        if path == "/api/hardware/heartbeat":
+-            pending = payload["snapshot"]["pending_presence_count"]
+-            heartbeat_counts.append(pending)
+-            return {"commands": [command] if pending == 0 and len(heartbeat_counts) == 2
+-                    else [], "guidance": {}}
+-        assert path == "/api/hardware/ack"
+-        acknowledgments.append(payload.copy())
+-        return {"ok": True}
+-
+-    monkeypatch.setattr("sauli_pi.hardware_service.request_json", fake_request)
+-
+-    async def exercise():
+-        publisher = asyncio.create_task(service._publish_loop())
+-        try:
+-            async with asyncio.timeout(3):
+-                while not acknowledgments:
+-                    await asyncio.sleep(0.01)
+-        finally:
+-            publisher.cancel()
+-            await asyncio.gather(publisher, return_exceptions=True)
+-
+-    asyncio.run(exercise())
+-    # No GPIO sample loop runs in this mocked publisher test. Advance the
+-    # short unlock buzzer acknowledgment before checking idle outputs.
+-    service._unlock_chime_until = time.monotonic() - 0.1
+-    service._set_buzzer(False)
+-    service.gpio.close()
+-    assert presence_attempts == 2
+-    assert heartbeat_counts[:2] == [1, 0]
+-    assert acknowledgments == [{"id": command_id, "status": "acked",
+-                                "code": "unlock_held"}]
+-    assert not any(service.gpio.outputs.values())
+-    assert service.snapshot()["last_unlock"]["status"] == "completed"
+-    events = hardware_log_events(hardware_caplog)
+-    assert [(event["gpio"], event["state"]) for event in events
+-            if event["event"] == "solenoid_hold"] == [(pin, "activated")]
+-    assert "private-provider-response-never-log" not in hardware_caplog.text
+-
+-
+ def test_reed_polarity_and_debounce():
+     door = DoorInput(closed_level=0, debounce_seconds=0.05)
+     door.update(1, now=1.0)
+@@ -728,94 +584,6 @@ def test_silent_esp_read_does_not_block_gpio_sampling(tmp_path: Path):
+     assert samples >= 4
+ 
+ 
+-def test_invalid_esp_presence_does_not_enter_backend_retry_queue(tmp_path: Path):
+-    config = Config("https://api.example.test", "https://app.example.test", "KIOSK-A",
+-                    "SAULI-A", tmp_path / "credential")
+-    settings = {"mode": "simulation", "reed_closed_level": {"pocket": 0, "medium": 0},
+-                "output_active_high": {name: True for name in GPIOController.OUTPUTS}}
+-    service = HardwareService(config, settings)
+-    service.esp.serial = object()
+-    invalid = {"v": 1, "type": "event", "event_id": "boot-1", "boot_id": "boot",
+-               "seq": 1, "slot": "P-01", "kind": "ITEM_REMOVED", "present": True}
+-    valid = {**invalid, "event_id": "boot-2", "seq": 2, "slot": "P-02",
+-             "kind": "ITEM_PRESENT"}
+-    assert valid_presence_event(invalid) is False
+-    assert valid_presence_event({**valid, "seq": True}) is False
+-    assert valid_presence_event({**valid, "slot": "P-99"}) is False
+-    assert valid_presence_event(valid) is True
+-    sent = []
+-    reads = 0
+-
+-    async def read():
+-        nonlocal reads
+-        reads += 1
+-        return [invalid, valid] if reads == 1 else []
+-
+-    async def send(message):
+-        sent.append(message)
+-
+-    service.esp.read = read
+-    service.esp.send = send
+-
+-    async def exercise():
+-        task = asyncio.create_task(service._esp_loop())
+-        await asyncio.sleep(0.08)
+-        task.cancel()
+-        await asyncio.gather(task, return_exceptions=True)
+-
+-    asyncio.run(exercise())
+-    assert list(service._pending_presence) == ["boot-2"]
+-    assert {"v": 1, "type": "event_ack", "event_id": "boot-1"} in sent
+-    assert {"v": 1, "type": "snapshot"} in sent
+-
+-
+-def test_esp_connection_and_presence_logs_omit_repeated_snapshots(tmp_path: Path, hardware_caplog):
+-    config = Config("https://api.example.test", "https://app.example.test", "KIOSK-A",
+-                    "SAULI-A", tmp_path / "credential")
+-    settings = {"mode": "real", "reed_closed_level": {"pocket": 0, "medium": 0},
+-                "output_active_high": {name: True for name in GPIOController.OUTPUTS}}
+-    service = HardwareService(config, settings)
+-    service.esp.serial = object()
+-    change = {"type": "event", "event_id": "boot-1", "boot_id": "boot", "seq": 1,
+-              "slot": "P-01", "kind": "ITEM_PRESENT", "present": True}
+-    baseline = {**change, "event_id": "boot-2", "seq": 2,
+-                "kind": "SENSOR_SNAPSHOT"}
+-    batches = [[{"type": "hello", "boot_id": "boot"}, change], [change, baseline]]
+-
+-    async def read():
+-        if batches:
+-            return batches.pop(0)
+-        service.esp.serial = None
+-        await asyncio.sleep(0.01)
+-        return []
+-
+-    async def send(_message):
+-        return None
+-
+-    service.esp.read = read
+-    service.esp.send = send
+-
+-    def offline_connect():
+-        raise OSError("disconnected")
+-
+-    service.esp.connect = offline_connect
+-
+-    async def exercise():
+-        task = asyncio.create_task(service._esp_loop())
+-        await asyncio.sleep(0.08)
+-        task.cancel()
+-        await asyncio.gather(task, return_exceptions=True)
+-
+-    asyncio.run(exercise())
+-    events = hardware_log_events(hardware_caplog)
+-    assert [event["state"] for event in events if event["event"] == "esp_connection"] == [
+-        "connected", "disconnected", "unavailable"]
+-    assert [event for event in events if event["event"] == "presence_change"] == [
+-        {"event": "presence_change", "slot": "P-01", "previous": False,
+-         "current": True, "event_id": "boot-1"}]
+-    assert not any(event["event"] in {"heartbeat", "sensor_snapshot"} for event in events)
+-
+-
+ def test_guidance_clears_lights_and_buzzer_on_invalid_or_lost_backend(tmp_path: Path):
+     config = Config("https://api.example.test", "https://app.example.test", "KIOSK-A",
+                     "SAULI-A", tmp_path / "credential")
+@@ -859,3 +627,28 @@ def test_guidance_clears_lights_and_buzzer_on_invalid_or_lost_backend(tmp_path:
+ 
+ def test_identify_frame_is_supported_for_repeatable_esp_boot_handshake():
+     assert encode_frame({"v": 1, "type": "identify"}) == b'{"v":1,"type":"identify"}\n'
++
++
++def test_retired_item_event_frames_and_non_hx_telemetry_are_not_presence():
++    event = b'{"v":1,"type":"event","kind":"ITEM_PRESENT","present":true}\n'
++    decoder = FrameDecoder()
++    assert decoder.feed(event) == []
++    assert decoder.dropped == 1
++
++    class Frames:
++        def read(self, _size):
++            return encode_frame({"v": 1, "type": "telemetry", "sensor_mode": "switch",
++                                 "seq": 1, "slots": [{"code": "P-01", "present": True}]})
++
++    link = EspLink()
++    link.serial = Frames()
++    asyncio.run(link.read())
++    assert link.snapshot()["telemetry"] is None
++    assert link.error == "hx711_mode_required"
++
++
++def test_legacy_transport_config_is_not_supported(tmp_path):
++    file = tmp_path / "hardware.json"
++    file.write_text('{"mode":"simulation","command_transport":"legacy"}')
++    with pytest.raises(ValueError, match="HX711 requires direct"):
++        load_hardware(file)
+diff --git a/supabase/migrations/202612120007_sauli_hx711_only_completion.sql b/supabase/migrations/202612120007_sauli_hx711_only_completion.sql
+new file mode 100644
+index 0000000..c77ae0d
+--- /dev/null
++++ b/supabase/migrations/202612120007_sauli_hx711_only_completion.sql
+@@ -0,0 +1,512 @@
++-- HX711-only live completion; keep historical migrations and audit rows intact.
++-- No application rows are modified by installing this migration.
++begin;
++set local lock_timeout = '10s';
++
++create or replace function public.sauli_reconcile_local_hardware_completion(
++  p_device_id uuid, p_snapshot jsonb)
++returns jsonb language plpgsql security invoker set search_path = '' as $$
++declare
++  v_device public.kiosk_devices;
++  v_tx public.sauli_hardware_transactions;
++  v_slot public.storage_slots;
++  v_observed public.storage_slots;
++  v_item public.found_items;
++  v_session public.retrieval_sessions;
++  v_completion jsonb := p_snapshot->'local_completion';
++  v_partial_bench boolean := coalesce((p_snapshot #>> '{local_completion,sensor_source}') = 'esp32_hx711_bench_partial', false);
++  v_telemetry jsonb := p_snapshot #> '{esp,telemetry}';
++  v_reading jsonb;
++  v_present boolean;
++  v_expected boolean;
++  v_activated_at timestamptz;
++  v_opened_at timestamptz;
++  v_closed_at timestamptz;
++  v_verified_at timestamptz;
++  v_deactivated_at timestamptz;
++  v_completed_at timestamptz;
++  v_telemetry_at timestamptz;
++  v_completed_business_at timestamptz;
++begin
++  select d.* into v_device from public.kiosk_devices d
++    join public.sauli_units u on u.id=d.unit_id
++    where d.id=p_device_id and d.status='active' and d.revoked_at is null
++      and d.is_primary and u.status='active';
++  if v_device.id is null then
++    return jsonb_build_object('error','DEVICE_ACCESS_DENIED');
++  end if;
++  perform 1 from public.sauli_units where id=v_device.unit_id for update;
++  select * into v_tx from public.sauli_hardware_transactions
++    where unit_id=v_device.unit_id for update;
++  if v_tx.unit_id is null then
++    return jsonb_build_object('phase','idle','finalized',false,
++      'reason','TRANSACTION_NOT_FOUND');
++  end if;
++  if v_tx.phase='completed' then
++    return jsonb_build_object('phase','completed','finalized',true);
++  end if;
++  if v_tx.phase='requires_review' then
++    return jsonb_build_object('phase','requires_review','finalized',false,
++      'reason','REVIEW_REQUIRED');
++  end if;
++
++  select * into v_slot from public.storage_slots
++    where id=v_tx.assigned_slot_id and unit_id=v_device.unit_id and is_active for update;
++  if v_slot.id is null or v_tx.command_id is null
++     or jsonb_typeof(v_completion) is distinct from 'object'
++     or v_completion->>'verified' is distinct from 'true'
++     or v_completion->>'command_id' is distinct from v_tx.command_id
++     or v_completion->>'assigned_slot' is distinct from v_slot.code
++     or v_completion->>'door' is distinct from v_slot.size_class
++     or p_snapshot #>> '{last_unlock,command_id}' is distinct from v_tx.command_id
++     or p_snapshot #>> '{last_unlock,target_group}' is distinct from v_slot.size_class
++     or p_snapshot #>> '{last_unlock,status}' is distinct from 'completed'
++     or p_snapshot #>> '{door_workflow,command_id}' is distinct from v_tx.command_id
++     or p_snapshot #>> '{door_workflow,door}' is distinct from v_slot.size_class
++     or p_snapshot #>> '{door_workflow,phase}' is distinct from 'completed'
++     or p_snapshot #>> array['pi','doors',v_slot.size_class,'door'] is distinct from 'closed'
++     or p_snapshot #> array['pi','doors',v_slot.size_class,'raw_level'] is null
++     or p_snapshot #> array['pi','doors',v_slot.size_class,'raw_level'] = 'null'::jsonb
++     or p_snapshot #>> '{pi,outputs,pocket_solenoid}' is distinct from 'false'
++     or p_snapshot #>> '{pi,outputs,medium_solenoid}' is distinct from 'false'
++     or p_snapshot #>> '{local_warning,locally_completed}' is distinct from 'true'
++     or p_snapshot #>> '{local_warning,sync_pending}' is distinct from 'true'
++     or p_snapshot #>> '{local_warning,command_id}' is distinct from v_tx.command_id then
++    return jsonb_build_object('phase','requires_review','finalized',false,
++      'reason','LOCAL_COMPLETION_IDENTITY_INVALID');
++  end if;
++  if jsonb_typeof(p_snapshot #> '{local_warning,violations}') is distinct from 'array' then
++    return jsonb_build_object('phase','warning_active','finalized',false,
++      'reason','LOCAL_VIOLATIONS_UNRESOLVED');
++  end if;
++  if jsonb_array_length(p_snapshot #> '{local_warning,violations}') <> 0 then
++    return jsonb_build_object('phase','warning_active','finalized',false,
++      'reason','LOCAL_VIOLATIONS_UNRESOLVED');
++  end if;
++
++  if v_tx.found_item_id is not null and v_tx.retrieval_session_id is null then
++    select * into v_item from public.found_items
++      where id=v_tx.found_item_id and unit_id=v_device.unit_id for update;
++    if v_item.id is null or v_item.placement_status <> 'reserved'
++       or v_slot.status <> 'reserved'
++       or v_slot.current_found_item_id is distinct from v_item.id
++       or v_completion->>'operation' is distinct from 'deposit'
++       or v_completion->>'workflow_id' is distinct from v_item.id::text then
++      return jsonb_build_object('phase','requires_review','finalized',false,
++        'reason','DEPOSIT_TRANSACTION_INVALID');
++    end if;
++  elsif v_tx.retrieval_session_id is not null and v_tx.found_item_id is null then
++    select * into v_session from public.retrieval_sessions
++      where id=v_tx.retrieval_session_id for update;
++    if v_session.id is not null then
++      select * into v_item from public.found_items
++        where id=v_session.found_item_id and unit_id=v_device.unit_id for update;
++    end if;
++    if v_session.id is null or v_session.status <> 'validated'
++       or v_item.id is null or v_item.status <> 'claimed'
++       or v_item.placement_status <> 'placed'
++       or v_slot.status <> 'occupied'
++       or v_slot.current_found_item_id is distinct from v_item.id
++       or v_completion->>'operation' is distinct from 'retrieval'
++       or v_completion->>'workflow_id' is distinct from v_session.id::text then
++      return jsonb_build_object('phase','requires_review','finalized',false,
++        'reason','RETRIEVAL_TRANSACTION_INVALID');
++    end if;
++  else
++    return jsonb_build_object('phase','requires_review','finalized',false,
++      'reason','TRANSACTION_IDENTITY_INVALID');
++  end if;
++
++  begin
++    v_activated_at := (p_snapshot #>> '{last_unlock,activated_at}')::timestamptz;
++    v_deactivated_at := (p_snapshot #>> '{last_unlock,deactivated_at}')::timestamptz;
++    v_opened_at := (v_completion->>'opened_at')::timestamptz;
++    v_closed_at := (v_completion->>'closed_at')::timestamptz;
++    v_verified_at := (v_completion->>'verified_at')::timestamptz;
++    v_completed_at := (v_completion->>'completed_at')::timestamptz;
++    v_telemetry_at := (p_snapshot #>> '{esp,telemetry_at}')::timestamptz;
++  exception when others then
++    return jsonb_build_object('phase','requires_review','finalized',false,
++      'reason','LOCAL_COMPLETION_TIME_INVALID');
++  end;
++  if v_activated_at > v_opened_at or v_opened_at >= v_closed_at
++     or v_closed_at > v_verified_at or v_verified_at > v_deactivated_at
++     or v_deactivated_at > v_completed_at or v_telemetry_at < v_closed_at
++     or v_completed_at > now()+interval '5 minutes' then
++    return jsonb_build_object('phase','requires_review','finalized',false,
++      'reason','LOCAL_COMPLETION_ORDER_INVALID');
++  end if;
++  if p_snapshot #>> '{esp,connection}' is distinct from 'online'
++     or nullif(p_snapshot #>> '{esp,boot_id}','') is null
++     or p_snapshot #>> '{esp,boot_id}' is distinct from v_completion->>'esp_boot_id'
++     or p_snapshot #>> '{esp,telemetry,seq}' is distinct from
++          v_completion->>'telemetry_sequence' then
++    return jsonb_build_object('phase','awaiting_door_close','finalized',false,
++      'reason','LOCAL_COMPLETION_TELEMETRY_INVALID');
++  end if;
++  if jsonb_typeof(v_telemetry->'slots') is distinct from 'array' then
++    return jsonb_build_object('phase','awaiting_door_close','finalized',false,
++      'reason','LOCAL_COMPLETION_TELEMETRY_INVALID');
++  end if;
++  if jsonb_array_length(v_telemetry->'slots') <> 12
++     or (select count(*) from public.storage_slots
++          where unit_id=v_device.unit_id and is_active) <> 12 then
++    return jsonb_build_object('phase','awaiting_door_close','finalized',false,
++      'reason','LOCAL_COMPLETION_TELEMETRY_INVALID');
++  end if;
++
++  -- The signed Pi completion may omit exactly four physically isolated
++  -- HX711 channels during supervised bench testing. These slots must be
++  -- out of service, empty and unassigned; all other 8 MUST be verified.
++  if v_telemetry->>'sensor_mode' is distinct from 'hx711'
++     or coalesce(v_completion->>'sensor_source','') not in
++        ('esp32_hx711','esp32_hx711_bench_partial','operator_simulation') then
++    return jsonb_build_object('phase','awaiting_door_close','finalized',false,
++      'reason','HX711_EVIDENCE_REQUIRED');
++  end if;
++  if v_partial_bench then
++    -- Keep the exact four-slot allowlist. Compare as a set, not by array order.
++    -- Distinct reasons make a live policy mismatch diagnosable at the kiosk.
++    if (select unit_code from public.sauli_units where id=v_device.unit_id)
++          is distinct from 'SAULI-LSPUSPCC-001' then
++      return jsonb_build_object('phase','awaiting_door_close','finalized',false,
++        'reason','BENCH_UNIT_MISMATCH');
++    end if;
++    if v_slot.code in ('M-02','M-04','P-06','P-08') then
++      return jsonb_build_object('phase','awaiting_door_close','finalized',false,
++        'reason','BENCH_ASSIGNED_SLOT_DISABLED');
++    end if;
++    if jsonb_typeof(v_completion->'unmonitored_slots') is distinct from 'array' then
++      return jsonb_build_object('phase','awaiting_door_close','finalized',false,
++        'reason','BENCH_UNMONITORED_SET_MISMATCH');
++    end if;
++    if jsonb_array_length(v_completion->'unmonitored_slots') <> 4
++       or not ((v_completion->'unmonitored_slots') @> '["M-02","M-04","P-06","P-08"]'::jsonb) then
++      return jsonb_build_object('phase','awaiting_door_close','finalized',false,
++        'reason','BENCH_UNMONITORED_SET_MISMATCH');
++    end if;
++    if (select count(*) from public.storage_slots s
++           where s.unit_id=v_device.unit_id and s.code in ('M-02','M-04','P-06','P-08')
++             and s.is_active and s.status='out_of_service' and s.current_found_item_id is null
++             and s.reserved_at is null and s.occupied_at is null) <> 4 then
++      return jsonb_build_object('phase','awaiting_door_close','finalized',false,
++        'reason','BENCH_DISABLED_SLOT_RECORD_MISMATCH');
++    end if;
++  elsif coalesce(v_completion->'unmonitored_slots','[]'::jsonb) <> '[]'::jsonb then
++    return jsonb_build_object('phase','awaiting_door_close','finalized',false,
++      'reason','UNVERIFIED_SLOTS_NOT_ALLOWED');
++  end if;
++
++  for v_observed in select * from public.storage_slots
++      where unit_id=v_device.unit_id and is_active order by code for update loop
++    select reading.value into v_reading from jsonb_array_elements(v_telemetry->'slots')
++      reading(value) where reading.value->>'code'=v_observed.code limit 1;
++    if v_partial_bench and v_observed.code in ('M-02','M-04','P-06','P-08') then
++      if v_reading is null or v_reading->>'ready' is distinct from 'false'
++         or v_reading->>'fault' is distinct from 'disabled'
++         or v_reading->>'present' is not null then
++        return jsonb_build_object('phase','awaiting_door_close','finalized',false,
++          'reason','BENCH_DISABLED_SLOT_REPORTED_AS_VERIFIED');
++      end if;
++      continue;
++    end if;
++    if v_reading is null or v_reading->>'ready' is distinct from 'true'
++       or nullif(v_reading->>'fault','') is not null
++       or coalesce(v_reading->>'present','') not in ('true','false') then
++      return jsonb_build_object('phase','awaiting_door_close','finalized',false,
++        'reason','SENSOR_DATA_INCOMPLETE');
++    end if;
++    v_present := (v_reading->>'present')::boolean;
++    v_expected := case
++      when v_observed.id=v_slot.id and v_tx.found_item_id is not null then true
++      when v_observed.id=v_slot.id and v_tx.retrieval_session_id is not null then false
++      else v_observed.status='occupied' end;
++    if v_present is distinct from v_expected then
++      return jsonb_build_object('phase','requires_review','finalized',false,
++        'reason','LOCAL_COMPLETION_SENSOR_MISMATCH','slot',v_observed.code);
++    end if;
++  end loop;
++  if exists(select 1 from public.sauli_hardware_incidents
++      where unit_id=v_device.unit_id and active) then
++    return jsonb_build_object('phase','warning_active','finalized',false,
++      'reason','UNRESOLVED_HARDWARE_INCIDENT');
++  end if;
++
++  v_completed_business_at := now();
++  if v_tx.found_item_id is not null then
++    update public.storage_slots set status='occupied',occupied_at=v_completed_business_at
++      where id=v_slot.id and status='reserved';
++    update public.found_items set placement_status='placed',placed_at=v_completed_business_at
++      where id=v_item.id and placement_status='reserved';
++    insert into public.storage_slot_events(slot_id,found_item_id,event_type,event_source)
++      values(v_slot.id,v_item.id,'hardware_item_placed',v_completion->>'sensor_source');
++    insert into public.matching_jobs(kind,found_item_id)
++      values('item_placed',v_item.id) on conflict do nothing;
++  else
++    update public.found_items set status='retrieved'
++      where id=v_item.id and status='claimed';
++    update public.storage_slots set status='available',current_found_item_id=null,
++      reserved_at=null,occupied_at=null where id=v_slot.id and status='occupied';
++    update public.retrieval_sessions set status='completed',completed_at=v_completed_business_at,
++      wrong_item_out=false where id=v_session.id and status='validated';
++    insert into public.retrieval_logs(retrieval_session_id,found_item_id,claimant_user_id,
++      storage_slot_id,slot_code,item_summary,retriever,retrieved_at,completion_source)
++      values(v_session.id,v_item.id,v_session.claimant_user_id,v_slot.id,v_slot.code,
++        v_item.object_name,v_session.claimant_display_name,v_completed_business_at,v_completion->>'sensor_source')
++      on conflict (retrieval_session_id) do nothing;
++    insert into public.retrieval_events(
++      retrieval_session_id,found_item_id,storage_slot_id,event_type,event_source)
++      values(v_session.id,v_item.id,v_slot.id,'retrieval_completed',v_completion->>'sensor_source');
++  end if;
++  update public.sauli_hardware_transactions set phase='completed',last_door='closed',
++    opened_at=v_opened_at,closed_at=v_closed_at,
++    close_telemetry_seq=(v_completion->>'telemetry_sequence')::bigint,
++    close_boot_id=v_completion->>'esp_boot_id',updated_at=now()
++    where unit_id=v_device.unit_id;
++  return jsonb_build_object('phase','completed','finalized',true,
++    'assigned_slot',v_slot.code,'local_completion',true);
++end $$;
++
++
++revoke all on function public.sauli_reconcile_local_hardware_completion(uuid,jsonb)
++  from public,anon,authenticated;
++grant execute on function public.sauli_reconcile_local_hardware_completion(uuid,jsonb)
++  to service_role;
++
++create or replace function public.sauli_reconcile_direct_hardware_workflow(
++  p_device_id uuid, p_snapshot jsonb)
++returns jsonb language plpgsql security invoker set search_path = '' as $$
++declare
++  v_unit uuid;
++  v_tx public.sauli_hardware_transactions;
++  v_slot public.storage_slots;
++  v_item public.found_items;
++  v_session public.retrieval_sessions;
++  v_telemetry jsonb := p_snapshot #> '{esp,telemetry}';
++  v_boot text := p_snapshot #>> '{esp,boot_id}';
++  v_group text;
++  v_door text;
++  v_workflow_phase text := p_snapshot #>> '{door_workflow,phase}';
++  v_snapshot_at timestamptz;
++  v_seq bigint;
++  v_open_event_at timestamptz;
++  v_close_event_at timestamptz;
++  v_activated_at timestamptz;
++  v_command_ok boolean := false;
++  v_active_incident boolean := false;
++  v_phase text;
++begin
++  select d.unit_id into v_unit from public.kiosk_devices d
++    join public.sauli_units u on u.id=d.unit_id
++    where d.id=p_device_id and d.status='active' and d.revoked_at is null
++      and d.is_primary and u.status='active'
++    for share of d;
++  if v_unit is null then
++    return jsonb_build_object('error','DEVICE_ACCESS_DENIED');
++  end if;
++
++  perform 1 from public.sauli_units where id=v_unit for update;
++  select * into v_tx from public.sauli_hardware_transactions
++    where unit_id=v_unit for update;
++  if v_tx.unit_id is null then
++    return jsonb_build_object('phase','idle','finalized',false);
++  end if;
++  if v_tx.phase='completed' then
++    return jsonb_build_object('phase','completed','finalized',true);
++  end if;
++  if v_tx.phase='requires_review' then
++    return jsonb_build_object('phase','requires_review','finalized',false,
++      'reason','REVIEW_REQUIRED');
++  end if;
++
++  -- A definitive pre-activation rejection clears command_id. A queued
++  -- closed-door snapshot must not turn that retryable reservation into review.
++  if v_tx.phase='awaiting_door_open' and v_tx.command_id is null
++     and v_tx.opened_at is null and v_tx.closed_at is null
++     and v_tx.last_door='closed'
++     and p_snapshot #>> '{pi,doors,pocket,door}' = 'closed'
++     and p_snapshot #>> '{pi,doors,medium,door}' = 'closed'
++     and p_snapshot #>> '{pi,outputs,pocket_solenoid}' = 'false'
++     and p_snapshot #>> '{pi,outputs,medium_solenoid}' = 'false' then
++    return jsonb_build_object('phase','awaiting_door_open','finalized',false,
++      'reason','AWAITING_UNLOCK_AUTHORIZATION');
++  end if;
++
++  select * into v_slot from public.storage_slots
++    where id=v_tx.assigned_slot_id and unit_id=v_unit and is_active for update;
++  if v_slot.id is null or v_tx.command_id is null then
++    update public.sauli_hardware_transactions set phase='requires_review',updated_at=now()
++      where unit_id=v_unit;
++    return jsonb_build_object('phase','requires_review','finalized',false,
++      'reason','TRANSACTION_IDENTITY_INVALID');
++  end if;
++
++  if v_tx.found_item_id is not null and v_tx.retrieval_session_id is null then
++    select * into v_item from public.found_items
++      where id=v_tx.found_item_id and unit_id=v_unit for update;
++    if v_item.id is null or v_item.placement_status <> 'reserved'
++       or v_slot.status <> 'reserved'
++       or v_slot.current_found_item_id is distinct from v_item.id then
++      update public.sauli_hardware_transactions set phase='requires_review',updated_at=now()
++        where unit_id=v_unit;
++      return jsonb_build_object('phase','requires_review','finalized',false,
++        'reason','DEPOSIT_TRANSACTION_INVALID');
++    end if;
++  elsif v_tx.retrieval_session_id is not null and v_tx.found_item_id is null then
++    select * into v_session from public.retrieval_sessions
++      where id=v_tx.retrieval_session_id for update;
++    if v_session.id is not null then
++      select * into v_item from public.found_items
++        where id=v_session.found_item_id and unit_id=v_unit for update;
++    end if;
++    if v_session.id is null or v_session.status <> 'validated'
++       or v_item.id is null or v_item.status <> 'claimed'
++       or v_item.placement_status <> 'placed'
++       or v_slot.status <> 'occupied'
++       or v_slot.current_found_item_id is distinct from v_item.id then
++      update public.sauli_hardware_transactions set phase='requires_review',updated_at=now()
++        where unit_id=v_unit;
++      return jsonb_build_object('phase','requires_review','finalized',false,
++        'reason','RETRIEVAL_TRANSACTION_INVALID');
++    end if;
++  else
++    update public.sauli_hardware_transactions set phase='requires_review',updated_at=now()
++      where unit_id=v_unit;
++    return jsonb_build_object('phase','requires_review','finalized',false,
++      'reason','TRANSACTION_IDENTITY_INVALID');
++  end if;
++
++  v_group := v_slot.size_class;
++  v_door := p_snapshot #>> array['pi','doors',v_group,'door'];
++  if v_door not in ('open','closed')
++     or p_snapshot #> array['pi','doors',v_group,'raw_level'] is null
++     or p_snapshot #> array['pi','doors',v_group,'raw_level'] = 'null'::jsonb then
++    v_door := 'unknown';
++  end if;
++
++  begin
++    v_snapshot_at := coalesce(
++      nullif(p_snapshot->>'observed_at','')::timestamptz,
++      nullif(p_snapshot->>'recorded_at','')::timestamptz);
++    v_seq := nullif(v_telemetry->>'seq','')::bigint;
++    v_activated_at := nullif(p_snapshot #>> '{last_unlock,activated_at}','')::timestamptz;
++    select max((event->>'at')::timestamptz) into v_open_event_at
++      from jsonb_array_elements(coalesce(p_snapshot->'events','[]'::jsonb)) event
++      where event->>'kind'='workflow_door_opened'
++        and event->>'command_id'=v_tx.command_id::text;
++    select max((event->>'at')::timestamptz) into v_close_event_at
++      from jsonb_array_elements(coalesce(p_snapshot->'events','[]'::jsonb)) event
++      where event->>'kind'='workflow_door_closed'
++        and event->>'command_id'=v_tx.command_id::text;
++  exception when invalid_text_representation or datetime_field_overflow then
++    return jsonb_build_object('phase',v_tx.phase,'finalized',false,
++      'reason','INVALID_SNAPSHOT','needs_fresh_snapshot',true);
++  end;
++
++  v_command_ok :=
++    p_snapshot #>> '{last_unlock,command_id}' = v_tx.command_id::text
++    and p_snapshot #>> '{last_unlock,target_group}' = v_group
++    and p_snapshot #>> '{last_unlock,status}' = 'completed'
++    and v_activated_at is not null
++    and p_snapshot #>> '{last_unlock,last_output_error}' is null
++    and p_snapshot #>> '{door_workflow,command_id}' = v_tx.command_id::text
++    and p_snapshot #>> '{door_workflow,door}' = v_group
++    and v_workflow_phase in ('awaiting_open','awaiting_close','completed')
++    and p_snapshot #>> array['pi','outputs',v_group || '_solenoid'] = 'true';
++
++  -- Door edges are accepted only while accompanied by this transaction's
++  -- completed direct command evidence. Once recorded, they survive a later Pi
++  -- restart so a post-close ESP snapshot can still finalize safely.
++  if v_tx.opened_at is null and v_open_event_at is not null then
++    if v_command_ok is distinct from true or v_open_event_at < v_tx.updated_at
++       or v_door not in ('open','closed')
++       or v_workflow_phase not in ('awaiting_close','completed') then
++      update public.sauli_hardware_transactions set phase='requires_review',updated_at=now()
++        where unit_id=v_unit;
++      return jsonb_build_object('phase','requires_review','finalized',false,
++        'reason','UNAUTHENTICATED_DOOR_OPEN');
++    end if;
++    update public.sauli_hardware_transactions
++      set opened_at=v_open_event_at,last_door=v_door,phase='door_open',updated_at=now()
++      where unit_id=v_unit;
++    select * into v_tx from public.sauli_hardware_transactions
++      where unit_id=v_unit for update;
++  elsif v_tx.opened_at is null and v_door='open' then
++    update public.sauli_hardware_transactions set phase='requires_review',updated_at=now()
++      where unit_id=v_unit;
++    return jsonb_build_object('phase','requires_review','finalized',false,
++      'reason','UNAUTHENTICATED_DOOR_OPEN');
++  end if;
++
++  if v_tx.opened_at is not null and v_tx.closed_at is null
++     and v_close_event_at is not null and v_close_event_at >= v_tx.opened_at then
++    if v_command_ok is distinct from true or v_door <> 'closed'
++       or v_workflow_phase <> 'completed' then
++      update public.sauli_hardware_transactions set phase='requires_review',updated_at=now()
++        where unit_id=v_unit;
++      return jsonb_build_object('phase','requires_review','finalized',false,
++        'reason','UNAUTHENTICATED_DOOR_CLOSE');
++    end if;
++    update public.sauli_hardware_transactions
++      set closed_at=v_close_event_at,last_door='closed',phase='awaiting_door_close',
++        close_telemetry_seq=v_seq,close_boot_id=v_boot,updated_at=now()
++      where unit_id=v_unit;
++    return jsonb_build_object('phase','awaiting_door_close','finalized',false,
++      'reason','FRESH_POST_CLOSE_SENSOR_REQUIRED','needs_fresh_snapshot',true);
++  elsif v_tx.opened_at is not null and v_tx.closed_at is null
++        and v_tx.last_door='open' and v_door='closed' then
++    if v_snapshot_at is null then
++      return jsonb_build_object('phase',v_tx.phase,'finalized',false,
++        'reason','SNAPSHOT_TIME_REQUIRED','needs_fresh_snapshot',true);
++    elsif v_snapshot_at >= v_tx.opened_at then
++      update public.sauli_hardware_transactions set phase='requires_review',updated_at=now()
++        where unit_id=v_unit;
++      return jsonb_build_object('phase','requires_review','finalized',false,
++        'reason','UNAUTHENTICATED_DOOR_CLOSE');
++    else
++      return jsonb_build_object('phase',v_tx.phase,'finalized',false,
++        'reason','STALE_EVENT_IGNORED');
++    end if;
++  end if;
++
++  -- Only the Pi's durable, authoritative movement events update incidents.
++  select exists(select 1 from public.sauli_hardware_incidents
++    where unit_id=v_unit and active) into v_active_incident;
++
++  if v_tx.closed_at is null then
++    v_phase := case when v_tx.opened_at is null then 'awaiting_door_open'
++                    when v_active_incident then 'warning_active'
++                    else 'door_open' end;
++    update public.sauli_hardware_transactions set phase=v_phase,last_door=v_door,
++      updated_at=now() where unit_id=v_unit;
++    return jsonb_build_object('phase',v_phase,'finalized',false);
++  end if;
++
++  -- No raw boolean or polling snapshot can finalize an HX711 transaction.
++  -- The verified local completion RPC is the sole writer of business completion.
++  return jsonb_build_object('phase','awaiting_door_close','finalized',false,
++    'reason','LOCAL_HX711_COMPLETION_REQUIRED','needs_fresh_snapshot',true);
++end $$;
++
++revoke all on function public.sauli_reconcile_direct_hardware_workflow(uuid,jsonb)
++  from public,anon,authenticated;
++grant execute on function public.sauli_reconcile_direct_hardware_workflow(uuid,jsonb)
++  to service_role;
++
++-- Retire legacy switch-based RPC entry points without dropping history or tables.
++create or replace function public.sauli_apply_hardware_presence(
++  p_device_id uuid,p_event_id text,p_boot_id text,p_sequence bigint,
++  p_slot_code text,p_kind text,p_present boolean)
++returns jsonb language sql security invoker set search_path = '' as $$
++  select jsonb_build_object('error','LEGACY_HARDWARE_TRANSPORT_DISABLED');
++$$;
++create or replace function public.sauli_reconcile_hardware_workflow(
++  p_device_id uuid,p_snapshot jsonb)
++returns jsonb language sql security invoker set search_path = '' as $$
++  select jsonb_build_object('error','LEGACY_HARDWARE_TRANSPORT_DISABLED');
++$$;
++revoke execute on function public.sauli_apply_hardware_presence(uuid,text,text,bigint,text,text,boolean)
++  from public,anon,authenticated,service_role;
++revoke execute on function public.sauli_reconcile_hardware_workflow(uuid,jsonb)
++  from public,anon,authenticated,service_role;
++commit;

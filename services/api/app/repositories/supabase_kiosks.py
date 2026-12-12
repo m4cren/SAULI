@@ -267,14 +267,6 @@ class SupabaseKioskRepository:
         if result.get("error"):
             raise ServiceError("HARDWARE_RECONCILIATION_FAILED", "Hardware state could not be reconciled.", 503)
 
-    async def apply_hardware_presence(self, device: dict, event: dict) -> dict:
-        return await self.rpc("sauli_apply_hardware_presence", {
-            "p_device_id": device["id"], "p_event_id": event["event_id"],
-            "p_boot_id": event["boot_id"], "p_sequence": event["seq"],
-            "p_slot_code": event["slot"], "p_kind": event["kind"],
-            "p_present": event["present"],
-        })
-
     async def hardware_guidance(self, device: dict) -> dict:
         # This RPC only reads slot, incident, and workflow state. A dropped
         # response cannot have changed the database, so bounded retry is safe.
@@ -428,30 +420,21 @@ class SupabaseKioskRepository:
 
     async def hardware_workflow_event(self, device: dict, snapshot: dict,
                                       presence: dict | None) -> dict:
-        if self.hardware_transport != "legacy":
-            if snapshot.get("local_incident_updates"):
-                incident_result = await self.rpc("sauli_apply_direct_security_updates", {
-                    "p_device_id": device["id"], "p_snapshot": snapshot,
-                })
-                if not isinstance(incident_result, dict) or incident_result.get("error"):
-                    raise ServiceError("HARDWARE_INCIDENT_UPDATE_FAILED",
-                                       "Security evidence could not be recorded.", 503)
-                return incident_result
-            rpc_name = ("sauli_reconcile_local_hardware_completion"
-                        if (snapshot.get("local_completion") or {}).get("verified") is True
-                        else "sauli_reconcile_direct_hardware_workflow")
-            result = await self.rpc(rpc_name, {
+        if presence is not None or self.hardware_transport == "legacy":
+            raise ServiceError("LEGACY_HARDWARE_TRANSPORT_DISABLED",
+                               "Legacy item presence events have been retired.", 410)
+        if snapshot.get("local_incident_updates"):
+            incident_result = await self.rpc("sauli_apply_direct_security_updates", {
                 "p_device_id": device["id"], "p_snapshot": snapshot,
             })
-            if not isinstance(result, dict):
-                raise ServiceError("HARDWARE_RECONCILIATION_FAILED",
-                                   "Hardware workflow state could not be reconciled.", 503)
-            return result
-        if presence is not None:
-            presence_result = await self.apply_hardware_presence(device, presence)
-            if presence_result.get("error"):
-                return presence_result
-        result = await self.rpc("sauli_reconcile_hardware_workflow", {
+            if not isinstance(incident_result, dict) or incident_result.get("error"):
+                raise ServiceError("HARDWARE_INCIDENT_UPDATE_FAILED",
+                                   "Security evidence could not be recorded.", 503)
+            return incident_result
+        rpc_name = ("sauli_reconcile_local_hardware_completion"
+                    if (snapshot.get("local_completion") or {}).get("verified") is True
+                    else "sauli_reconcile_direct_hardware_workflow")
+        result = await self.rpc(rpc_name, {
             "p_device_id": device["id"], "p_snapshot": snapshot,
         })
         if not isinstance(result, dict):
@@ -716,8 +699,8 @@ class SupabaseKioskRepository:
                             "telemetry_seq": telemetry.get("seq"),
                             "frame_errors": esp.get("frame_errors", 0),
                             "error": esp.get("error"),
-                            "sensor_mode": telemetry.get("sensor_mode"),
-                            "slots": telemetry.get("slots", [])},
+                            "sensor_mode": "hx711" if telemetry.get("sensor_mode") == "hx711" else None,
+                            "slots": telemetry.get("slots", []) if telemetry.get("sensor_mode") == "hx711" else []},
                     "events": snapshot.get("events", [])[:10],
                 })
             return {"units": result}
@@ -755,8 +738,8 @@ class SupabaseKioskRepository:
                         "telemetry_seq": telemetry.get("seq"),
                         "frame_errors": esp.get("frame_errors", 0),
                         "error": esp.get("error"),
-                        "sensor_mode": telemetry.get("sensor_mode"),
-                        "slots": telemetry.get("slots", [])},
+                        "sensor_mode": "hx711" if telemetry.get("sensor_mode") == "hx711" else None,
+                        "slots": telemetry.get("slots", []) if telemetry.get("sensor_mode") == "hx711" else []},
                 "events": snapshot.get("events", [])[:10],
             })
         return {"units": result}

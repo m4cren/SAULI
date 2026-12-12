@@ -19,11 +19,11 @@ export default function ItemLocationScreen() {
   const synchronizing = kiosk.locallyCompleted && kiosk.syncPending;
   const doorOpen = kiosk.hardwareOnline === true && kiosk.hardwareDoor === "open";
   const awaitingValidation = provisional && kiosk.hardwareOnline === true && kiosk.hardwareDoor === "closed";
-  const switchDetail = kiosk.assignedPresent === null
+  const movementDetail = kiosk.assignedPresent === null
     ? `Waiting for ${retrieval.slot_code} weight movement data`
     : `${retrieval.slot_code}: ${kiosk.assignedPresent ? "item removal not detected" : "item movement detected"}`;
   const sensorDetail = kiosk.assignedMovementStatus
-    ? `${switchDetail}; sensor ${kiosk.assignedMovementStatus}` : switchDetail;
+    ? `${movementDetail}; sensor ${kiosk.assignedMovementStatus}` : movementDetail;
   return <><FlowHeading flow="retrieve" current={3} title="Retrieve your item" subtitle={doorOpen ? `The ${section.toLowerCase()} door is unlocked. Lift your item from ${retrieval.slot_code}.` : `Your item is in ${retrieval.slot_code}. Wait for the door to open before lifting it.`} />
     <div className="kiosk-grid"><CompartmentMap slots={kiosk.slots} assignedCode={retrieval.slot_code} section={section} />
       <section className="kiosk-card flex flex-col p-4 sm:p-5"><span className="kiosk-pill w-fit">POSITION {retrieval.slot_code}</span>

@@ -14,12 +14,7 @@ constexpr uint8_t UART_RX = 44, UART_TX = 43;
 constexpr uint32_t BAUD = 115200, SENSOR_TIMEOUT_MS = 3000;
 // HX711: send fresh readings about 3x/second for faster placement, lifting and
 // wrong-item restoration without saturating the 115200-baud UART.
-#if defined(SAULI_SENSOR_MODE_HX711)
 constexpr uint32_t TELEMETRY_MS = 350;
-#else
-// The legacy switch build retains its 1-second cadence.
-constexpr uint32_t TELEMETRY_MS = 1000;
-#endif
 constexpr uint32_t DOOR_STATE_TIMEOUT_MS = 7000;
 constexpr uint16_t MAX_LINE = 4096;
 // Calibration is for change sensitivity and debug only; logical occupancy is
@@ -36,26 +31,19 @@ constexpr int32_t BOOT_TARE_RAW_SPREAD_MAX = 4000;
 #define SAULI_HX711_ENABLED_MASK 0x0FFF
 #endif
 constexpr uint16_t HX711_ENABLED_MASK = SAULI_HX711_ENABLED_MASK;
-constexpr uint32_t DEBOUNCE_MS = 60;
 constexpr uint32_t GUIDANCE_TIMEOUT_MS = 15000;
-#ifdef SAULI_SENSOR_MODE_HX711
-constexpr bool SWITCH_MODE = false;
-#else
-constexpr bool SWITCH_MODE = true;
-#endif
 const char *const MODE_NAMES[] = {"OFF", "STEADY_ON", "NORMAL_BLINK", "SOS_BLINK"};
 const char *const CODES[12] = {"P-01","P-02","P-03","P-04","P-05","P-06","P-07","P-08",
                                "M-01","M-02","M-03","M-04"};
 const uint8_t DOUT_PINS[12] = {40,18,17,15,7,6,5,9,14,13,12,11};
 
 struct Sensor {
-  bool ready = false, calibrated = false, present = false;
+  bool ready = false, calibrated = false;
   bool hasRaw = false, tareReady = false;
   int32_t raw = 0, tare = 0, tareMin = INT32_MAX, tareMax = INT32_MIN;
   int64_t tareSum = 0;
   uint8_t tareSamples = 0;
   float countsPerGram = NAN, filtered = NAN;
-  uint8_t pending = 0;
   uint32_t lastReady = 0;
   const char *fault = "waiting";
 };
@@ -66,13 +54,11 @@ LightMode lightModes[12] = {};
 DoorState pocketDoor = DOOR_UNKNOWN, mediumDoor = DOOR_UNKNOWN;
 uint32_t lastDoorStateAt = 0;
 bool doorStateArmed = false;
-bool rawSwitch[12] = {}, stableSwitch[12] = {};
-uint32_t rawChangedAt[12] = {};
 uint16_t lastLightMask = 0xffff;
 uint32_t lastMaskLogAt = 0;
 uint32_t lastGuidanceAt = 0;
 bool guidanceArmed = false;
-uint32_t bootId = 0, eventSeq = 0;
+uint32_t bootId = 0;
 char lineBuffer[MAX_LINE + 1];
 char usbBuffer[96];
 uint8_t usbLength = 0;
@@ -81,14 +67,6 @@ bool discardLine = false;
 uint32_t seqNo = 0, lastTelemetry = 0;
 String recentIds[8];
 uint8_t recentIndex = 0;
-struct PendingEvent {
-  bool active = false, present = false;
-  uint8_t slot = 0;
-  uint32_t sequence = 0, lastSent = 0;
-  String id, kind;
-};
-PendingEvent pendingEvents[48];
-
 void sendDoc(JsonDocument &doc) {
   serializeJson(doc, Serial1);
   Serial1.write('\n');
@@ -111,9 +89,9 @@ void sendHello() {
   hello["type"] = "hello";
   hello["seq"] = ++seqNo;
   hello["uptime_ms"] = millis();
-  hello["firmware"] = "sauli-esp-s3-0.4";
+  hello["firmware"] = "sauli-esp-s3-0.5-hx711";
   hello["boot_id"] = String(bootId, HEX);
-  hello["sensor_mode"] = SWITCH_MODE ? "switch" : "hx711";
+  hello["sensor_mode"] = "hx711";
   sendDoc(hello);
 }
 
@@ -136,11 +114,9 @@ void updateLights() {
   uint16_t mask = renderLightMask(lightModes, pocketDoor, mediumDoor, now);
   // Sensor mask uses slot indices, not physical shift-register bit indices.
   // Disabled positions must never display deposit/retrieval guidance.
-  if (!SWITCH_MODE) {
-    for (uint8_t i = 0; i < 12; ++i) {
-      if (!(HX711_ENABLED_MASK & (uint16_t(1) << i)))
-        mask &= ~(uint16_t(1) << lightBit(i));
-    }
+  for (uint8_t i = 0; i < 12; ++i) {
+    if (!(HX711_ENABLED_MASK & (uint16_t(1) << i)))
+      mask &= ~(uint16_t(1) << lightBit(i));
   }
   if (mask == lastLightMask) return;
   digitalWrite(LATCH_PIN, LOW);
@@ -185,61 +161,6 @@ void applyDoorStates(DoorState nextPocket, DoorState nextMedium) {
   pocketDoor = nextPocket;
   mediumDoor = nextMedium;
   updateLights();
-}
-
-void publishPresence(int i, const char *kind) {
-  int freeIndex = -1;
-  for (int n = 0; n < 48; ++n) if (!pendingEvents[n].active) { freeIndex = n; break; }
-  if (freeIndex < 0) {
-    Serial.println("SAULI presence queue full; event not sent");
-    return;
-  }
-  PendingEvent &event = pendingEvents[freeIndex];
-  event.active = true; event.slot = i; event.present = sensors[i].present;
-  event.sequence = ++eventSeq; event.id = String(bootId, HEX) + "-" + String(eventSeq);
-  event.kind = kind; event.lastSent = 0;
-#if SAULI_VERBOSE_DIAGNOSTICS
-  Serial.printf("[UART] queued %s %s present=%u seq=%lu\n", kind, CODES[i],
-                event.present, static_cast<unsigned long>(event.sequence));
-#endif
-}
-
-void sendPendingPresence() {
-  uint32_t now = millis();
-  PendingEvent *next = nullptr;
-  for (PendingEvent &event : pendingEvents)
-    if (event.active && (!next || event.sequence < next->sequence)) next = &event;
-  if (!next || (next->lastSent && now - next->lastSent < 500)) return;
-  PendingEvent &event = *next;
-  JsonDocument doc;
-  doc["v"] = 1; doc["type"] = "event"; doc["kind"] = event.kind;
-  doc["event_id"] = event.id;
-  doc["boot_id"] = String(bootId, HEX); doc["seq"] = event.sequence;
-  doc["slot"] = CODES[event.slot]; doc["present"] = event.present;
-  doc["source"] = SWITCH_MODE ? "switch" : "hx711";
-  doc["uptime_ms"] = millis(); sendDoc(doc);
-  event.lastSent = now;
-}
-
-void scanSwitches() {
-  uint32_t now = millis();
-  for (int i = 0; i < 12; ++i) {
-    bool raw = digitalRead(DOUT_PINS[i]) == HIGH;
-    if (raw != rawSwitch[i]) {
-#if SAULI_VERBOSE_DIAGNOSTICS
-      Serial.printf("[SENSOR] %s GPIO%u: %s -> %s\n", CODES[i], DOUT_PINS[i],
-                    rawSwitch[i] ? "HIGH" : "LOW", raw ? "HIGH" : "LOW");
-#endif
-      rawSwitch[i] = raw; rawChangedAt[i] = now;
-    }
-    if (raw != stableSwitch[i] && now - rawChangedAt[i] >= DEBOUNCE_MS) {
-      stableSwitch[i] = raw; sensors[i].present = raw;
-#if SAULI_VERBOSE_DIAGNOSTICS
-      Serial.printf("[SENSOR] %s debounced: %s\n", CODES[i], raw ? "PRESENT" : "EMPTY");
-#endif
-      publishPresence(i, raw ? "ITEM_PRESENT" : "ITEM_REMOVED");
-    }
-  }
 }
 
 void loadCalibration() {
@@ -329,8 +250,7 @@ void updateFaults() {
       s.ready = false;
       s.fault = "not_ready";
       s.filtered = NAN;
-      s.pending = 0;
-      // Preserve the last presence decision; an unplugged sensor is not a removal.
+      // A missing reading is not an item removal.
     }
   }
 }
@@ -339,7 +259,7 @@ void telemetry() {
   JsonDocument doc;
   doc["v"] = 1; doc["type"] = "telemetry";
   doc["seq"] = ++seqNo; doc["uptime_ms"] = millis();
-  doc["sensor_mode"] = SWITCH_MODE ? "switch" : "hx711";
+  doc["sensor_mode"] = "hx711";
   JsonObject doors = doc["doors"].to<JsonObject>();
   doors["pocket"] = doorStateName(pocketDoor);
   doors["medium"] = doorStateName(mediumDoor);
@@ -351,19 +271,18 @@ void telemetry() {
     slot["code"] = CODES[i]; slot["ready"] = s.ready;
     slot["dt_gpio"] = DOUT_PINS[i];
     if (s.hasRaw) slot["raw"] = s.raw; else slot["raw"] = nullptr;
-    slot["tare_ready"] = SWITCH_MODE || s.tareReady;
+    slot["tare_ready"] = s.tareReady;
     slot["calibrated"] = s.calibrated;
     if (s.ready && s.calibrated && isfinite(s.filtered)) slot["grams"] = s.filtered;
     else slot["grams"] = nullptr;
 #if defined(SAULI_HX711_BENCH_CALIBRATION)
     // Live, signed boot-tared change for the development monitor without a
     // saved calibration factor. Kept separate from validated workflow grams.
-    if (!SWITCH_MODE && s.ready && s.tareReady && s.hasRaw && !s.calibrated)
+    if (s.ready && s.tareReady && s.hasRaw && !s.calibrated)
       slot["bench_estimated_grams"] =
         float(int64_t(s.raw) - int64_t(s.tare)) / BENCH_ESTIMATED_COUNTS_PER_GRAM;
 #endif
-    if (SWITCH_MODE && s.ready) slot["present"] = s.present;
-    else slot["present"] = nullptr; // Pi owns HX711 logical occupancy
+    slot["present"] = nullptr; // Pi owns HX711 logical occupancy
     slot["light_command"] = lightCommands[i];
     slot["light_mode"] = MODE_NAMES[lightModes[i]];
     slot["fault"] = s.fault;
@@ -399,24 +318,7 @@ void handleLine(const char *line) {
   }
   if (strcmp(type, "identify") == 0) { sendHello(); return; }
   if (strcmp(type, "status") == 0) { telemetry(); return; }
-  if (strcmp(type, "event_ack") == 0) {
-    const char *eventId = doc["event_id"] | "";
-    for (PendingEvent &event : pendingEvents) if (event.active && event.id == eventId) {
-#if SAULI_VERBOSE_DIAGNOSTICS
-      Serial.printf("[UART] acknowledged %s %s\n", event.kind.c_str(), CODES[event.slot]);
-#endif
-      event.active = false; event.id = ""; event.kind = ""; break;
-    }
-    return;
-  }
-  if (strcmp(type, "snapshot") == 0) {
-    // Boot-tared HX711 readings cannot describe absolute occupancy. Never
-    // publish an all-empty snapshot when a stored item may still be inside.
-    if (SWITCH_MODE) {
-      for (int i = 0; i < 12; ++i) publishPresence(i, "SENSOR_SNAPSHOT");
-    } else telemetry();
-    return;
-  }
+  if (strcmp(type, "snapshot") == 0) { telemetry(); return; }
   if (strcmp(type, "command") != 0) {
 #if SAULI_VERBOSE_DIAGNOSTICS
     Serial.printf("[UART] Unsupported frame type: %s\n", type);
@@ -469,7 +371,6 @@ void handleLine(const char *line) {
   if (i < 0) { sendReply("error", id, "unknown_slot"); return; }
   Sensor &s = sensors[i];
   if (strcmp(action, "tare") == 0) {
-    if (SWITCH_MODE) { sendReply("error", id, "switch_mode"); return; }
     if (!s.ready || !s.hasRaw) { sendReply("error", id, "sensor_not_ready"); return; }
     s.tare = s.raw; s.filtered = 0.0f; s.tareReady = true;
     // Session baseline is never changed by this command; only use when idle.
@@ -477,7 +378,6 @@ void handleLine(const char *line) {
     sendReply("ack", id, "tared"); return;
   }
   if (strcmp(action, "calibrate") == 0) {
-    if (SWITCH_MODE) { sendReply("error", id, "switch_mode"); return; }
     float reference = doc["reference_grams"] | 0.0f;
     if (!s.ready || !s.hasRaw || !s.tareReady || reference <= 0 || reference > 10000) {
       sendReply("error", id, "invalid_calibration"); return;
@@ -532,7 +432,6 @@ void pollSerial() {
 // and run CALIBRATE with that mass in grams. Do not calibrate during a workflow.
 void pollUsbCalibration() {
 #if defined(SAULI_HX711_BENCH_CALIBRATION)
-  if (SWITCH_MODE) return;
   while (Serial.available()) {
     char c = char(Serial.read());
     if (c == '\r') continue;
@@ -590,25 +489,18 @@ void pollUsbCalibration() {
 
 void setup() {
   pinMode(DATA_PIN, OUTPUT); pinMode(CLOCK_PIN, OUTPUT); pinMode(LATCH_PIN, OUTPUT);
-  if (!SWITCH_MODE) { pinMode(HX_CLOCK_PIN, OUTPUT); digitalWrite(HX_CLOCK_PIN, LOW); }
+  pinMode(HX_CLOCK_PIN, OUTPUT); digitalWrite(HX_CLOCK_PIN, LOW);
   shiftAllOff();
-  for (int i = 0; i < 12; ++i) {
-    pinMode(DOUT_PINS[i], SWITCH_MODE ? INPUT_PULLDOWN : INPUT);
-    if (SWITCH_MODE) {
-      rawSwitch[i] = stableSwitch[i] = digitalRead(DOUT_PINS[i]) == HIGH;
-      sensors[i].ready = true; sensors[i].present = stableSwitch[i]; sensors[i].fault = "";
-    }
-  }
-  if (!SWITCH_MODE) loadCalibration();
+  for (int i = 0; i < 12; ++i) pinMode(DOUT_PINS[i], INPUT);
+  loadCalibration();
   bootId = esp_random();
   Serial.begin(115200);  // Native USB CDC debug, separate from the Pi protocol.
   Serial1.begin(BAUD, SERIAL_8N1, UART_RX, UART_TX);
 #if SAULI_VERBOSE_DIAGNOSTICS
   Serial.printf("[BOOT] SAULI ESP32-S3 initialized; sensor mode=%s, UART=%lu baud\n",
-                SWITCH_MODE ? "switch" : "hx711", static_cast<unsigned long>(BAUD));
+                "hx711", static_cast<unsigned long>(BAUD));
 #endif
   sendHello();
-  if (SWITCH_MODE) for (int i = 0; i < 12; ++i) publishPresence(i, "SENSOR_SNAPSHOT");
 }
 
 void loop() {
@@ -626,9 +518,8 @@ void loop() {
     doorStateArmed = false;
     Serial.println("[LED] Door states stale; all compartment outputs off");
   }
-  if (SWITCH_MODE) scanSwitches();
-  else { sampleSharedClock(); updateFaults(); }
-  sendPendingPresence();
+  sampleSharedClock();
+  updateFaults();
   updateLights();
   if (millis() - lastTelemetry >= TELEMETRY_MS) { lastTelemetry = millis(); telemetry(); }
   delay(2);

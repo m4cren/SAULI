@@ -4,7 +4,7 @@ import Icon from "@/app/components/Icon";
 import SensorSimulationControls from "./SensorSimulationControls";
 
 /** Live, provisional sensor confirmation. The modal disappears automatically
- * if an incorrect switch change triggers the higher-priority warning modal,
+ * if an incorrect weight movement triggers the higher-priority warning modal,
  * if the assigned item is removed/returned, or when the door is closed. */
 export default function SensorFeedbackModal({
   kind, slotCode,

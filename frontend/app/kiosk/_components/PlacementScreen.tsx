@@ -17,11 +17,11 @@ export default function PlacementScreen() {
   const synchronizing = kiosk.locallyCompleted && kiosk.syncPending;
   const doorOpen = kiosk.hardwareOnline === true && kiosk.hardwareDoor === "open";
   const awaitingValidation = provisional && kiosk.hardwareOnline === true && kiosk.hardwareDoor === "closed";
-  const switchDetail = kiosk.assignedPresent === null
+  const movementDetail = kiosk.assignedPresent === null
     ? `Waiting for ${assignment.slot_code} weight movement data`
     : `${assignment.slot_code}: ${kiosk.assignedPresent ? "item movement detected" : "item placement not detected"}`;
   const sensorDetail = kiosk.assignedMovementStatus
-    ? `${switchDetail}; sensor ${kiosk.assignedMovementStatus}` : switchDetail;
+    ? `${movementDetail}; sensor ${kiosk.assignedMovementStatus}` : movementDetail;
   return <><FlowHeading flow="found" current={3} title={awaitingValidation ? "Checking item placement" : doorOpen ? `${section} door is unlocked` : "Waiting for storage door"} subtitle={awaitingValidation ? `The door is closed. SAULI is verifying the item in ${assignment.slot_code}.` : doorOpen ? `Place the item carefully in ${assignment.slot_code}, then close the door.` : `Your assigned position is ${assignment.slot_code}. Wait for the door to open before placing the item.`} />
     <div className="kiosk-grid"><CompartmentMap slots={kiosk.slots} assignedCode={assignment.slot_code} section={section} />
       <section className="kiosk-card flex flex-col p-4 sm:p-5"><span className="kiosk-pill w-fit">POSITION {assignment.slot_code}</span>

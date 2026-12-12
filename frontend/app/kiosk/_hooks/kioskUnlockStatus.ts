@@ -56,7 +56,7 @@ export function resolveUnlockStatus(
   return current;
 }
 
-/** Provisional feedback: never confuse a verified switch transition with
+/** Provisional feedback: never confuse a verified weight transition with
  * post-close verification or a database-recorded completion. */
 export function showProvisionalConfirmation(status: {
   hardwareOnline: boolean | null;

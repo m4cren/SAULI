@@ -70,7 +70,7 @@ class Settings(BaseSettings):
     match_notification_min_score: float = Field(default=65, ge=0, le=100)
     environment: str = "development"
     hardware_test_enabled: bool = False
-    hardware_transport: Literal["direct", "legacy"] = "direct"
+    hardware_transport: Literal["direct"] = "direct"
     hardware_direct_devices: dict[str, DirectHardwareEndpoint] = Field(
         default_factory=dict, repr=False
     )

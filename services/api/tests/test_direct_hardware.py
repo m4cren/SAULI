@@ -690,10 +690,7 @@ def test_direct_workflow_event_uses_snapshot_rpc_without_presence_baseline():
 
     repository.rpc = rpc
     result = asyncio.run(repository.hardware_workflow_event(
-        device, hardware_snapshot(), {
-            "event_id": "boot-1", "boot_id": "boot", "seq": 1,
-            "slot": "P-01", "kind": "ITEM_PRESENT", "present": True,
-        }))
+        device, hardware_snapshot(), None))
     assert result["finalized"] is True
     assert [name for name, _ in calls] == ["sauli_reconcile_direct_hardware_workflow"]
     assert calls[0][1] == {"p_device_id": device["id"],

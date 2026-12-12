@@ -1,7 +1,7 @@
 # SAULI reduced-capacity HX711 rollout — December 2026
 
 ## Scope
-Temporary supervised testing configuration for SAULI-LSPUSPCC-001 ahead of the February 2027 deployment. Four slots are out of service: P-06, P-08, M-02, M-04. The eight remaining mapped slots are P-01, P-02, P-03, P-04, P-05, P-07, M-01 and M-03. This is a maximum nominal capacity, not a claim that every listed sensor is healthy. The switch build and full twelve-channel HX711 build are unchanged. No GPIO assignments were changed.
+Temporary supervised testing configuration for SAULI-LSPUSPCC-001 ahead of the February 2027 deployment. Four slots are out of service: P-06, P-08, M-02, M-04. The eight remaining mapped slots are P-01, P-02, P-03, P-04, P-05, P-07, M-01 and M-03. This is a maximum nominal capacity, not a claim that every listed sensor is healthy. The reduced-capacity HX711 build is now the default; the full twelve-channel HX711 build remains explicit. No GPIO assignments were changed.
 
 The medium workflow change threshold is now 4.0 g (previously 8.0); pocket remains 4.0 g; restore floor remains 2.0 g, with existing reverse-edge hysteresis and two fresh telemetry samples. Medium per-slot settings may be 3–10 g; tune only after noise measurements. Uncalibrated bench grams are approximate. An unexpected live-sensor failure is not a permitted exclusion. The system cannot detect a placement on a physically unmonitored position: securely block all four positions from user access before operation. Never operate this bench configuration unattended without safety validation.
 

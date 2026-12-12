@@ -40,6 +40,11 @@ class SlotReading(BaseModel):
     grams: float | None = None
     present: bool | None = None
     calibrated: bool = False
+    tare_ready: bool = False
+    bench_estimated_grams: float | None = None
+    baseline_g: float | None = None
+    weight_change_g: float | None = None
+    movement_status: Literal["ready", "increased", "decreased", "unavailable"] | None = None
     light_command: bool = False
     fault: str | None = Field(default=None, max_length=40)
 
@@ -48,10 +53,9 @@ class Telemetry(BaseModel):
     model_config = ConfigDict(extra="ignore")
     v: Literal[1]
     type: Literal["telemetry"]
+    sensor_mode: Literal["hx711"] | None = None
     seq: int = Field(ge=0)
     uptime_ms: int = Field(ge=0)
-    # Preserve the reported mode for the Supabase HX711 completion check.
-    sensor_mode: Literal["hx711", "switch"] | None = None
     slots: list[SlotReading] = Field(max_length=12)
 
 
@@ -170,20 +174,11 @@ class TestCommand(BaseModel):
     action: Literal["pulse_pocket", "pulse_medium"]
 
 
-class PresenceEvent(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    event_id: str = Field(pattern=r"^[a-zA-Z0-9_-]{1,80}$")
-    boot_id: str = Field(pattern=r"^[a-zA-Z0-9_-]{1,40}$")
-    seq: int = Field(ge=1)
-    slot: str = Field(pattern=r"^(P-0[1-8]|M-0[1-4])$")
-    kind: Literal["SENSOR_SNAPSHOT", "ITEM_PRESENT", "ITEM_REMOVED"]
-    present: bool
-
-
 class WorkflowEvent(BaseModel):
     model_config = ConfigDict(extra="forbid")
     snapshot: HardwareSnapshot
-    presence: PresenceEvent | None = None
+    # Old queued events are explicitly refused, never interpreted as movement.
+    presence: dict[str, object] | None = None
 
 
 class SensorSimulationRequest(BaseModel):
@@ -201,58 +196,28 @@ class CaptureLightRequest(BaseModel):
 
 @router.post("/heartbeat")
 async def heartbeat(request: Request, payload: Heartbeat, device: Device):
-    if request.app.state.settings.hardware_transport == "direct":
-        raise ServiceError(
-            "LEGACY_HARDWARE_TRANSPORT_DISABLED",
-            "Periodic hardware transport is disabled in direct mode.",
-            410,
-        )
-    await request.app.state.kiosks.hardware_heartbeat(
-        device, payload.snapshot.model_dump(mode="json"))
-    guidance = await request.app.state.kiosks.hardware_guidance(device)
-    # Claim is a state-changing RPC. Keep it last: if guidance fails, the Pi
-    # must not lose a claimed command in a 503 response.
-    # A failed presence upload must not block heartbeat, but a command cannot
-    # be claimed until those sensor transitions are reconciled in the database.
-    commands = (await request.app.state.kiosks.claim_hardware_commands(device)
-                if payload.snapshot.pending_presence_count == 0 else [])
-    return {"device_id": device["id"], "commands": commands, "guidance": guidance}
+    raise ServiceError("LEGACY_HARDWARE_TRANSPORT_DISABLED",
+                       "Periodic hardware transport has been retired.", 410)
 
 
 @router.post("/presence")
-async def presence(request: Request, payload: PresenceEvent, device: Device):
-    if request.app.state.settings.hardware_transport == "direct":
-        raise ServiceError(
-            "LEGACY_HARDWARE_TRANSPORT_DISABLED",
-            "Routine sensor transport is disabled in direct mode.",
-            410,
-        )
-    if payload.kind == "ITEM_PRESENT" and not payload.present or payload.kind == "ITEM_REMOVED" and payload.present:
-        raise ServiceError("INVALID_SENSOR_EVENT", "The sensor event is inconsistent.", 422)
-    result = await request.app.state.kiosks.apply_hardware_presence(device, payload.model_dump())
-    if result.get("error"):
-        raise ServiceError("SENSOR_EVENT_REJECTED", "The sensor event could not be recorded.", 422)
-    return result
+async def presence(device: Device):
+    raise ServiceError("LEGACY_HARDWARE_TRANSPORT_DISABLED",
+                       "Legacy item presence events have been retired.", 410)
 
 
 @router.post("/workflow-event")
 async def workflow_event(request: Request, payload: WorkflowEvent, device: Device):
-    presence_data = payload.presence.model_dump() if payload.presence else None
-    if presence_data and (
-        presence_data["kind"] == "ITEM_PRESENT" and not presence_data["present"]
-        or presence_data["kind"] == "ITEM_REMOVED" and presence_data["present"]
-    ):
-        raise ServiceError("INVALID_SENSOR_EVENT", "The sensor event is inconsistent.", 422)
+    if payload.presence is not None:
+        raise ServiceError("LEGACY_HARDWARE_TRANSPORT_DISABLED",
+                           "Legacy item presence events have been retired.", 410)
     result = await request.app.state.kiosks.hardware_workflow_event(
-        device, payload.snapshot.model_dump(mode="json"), presence_data,
+        device, payload.snapshot.model_dump(mode="json"), None,
     )
     if result.get("error"):
         raise ServiceError("HARDWARE_EVENT_REJECTED",
                            "The workflow event could not be reconciled.", 422)
-    if request.app.state.settings.hardware_transport == "direct":
-        return result
-    guidance = await request.app.state.kiosks.hardware_guidance(device)
-    return {**result, "guidance": guidance}
+    return result
 
 
 @router.get("/workflow")
@@ -285,14 +250,8 @@ async def capture_light(request: Request, payload: CaptureLightRequest, kiosk: K
 
 @router.post("/ack")
 async def acknowledge(request: Request, payload: Ack, device: Device):
-    if request.app.state.settings.hardware_transport == "direct":
-        raise ServiceError(
-            "LEGACY_HARDWARE_TRANSPORT_DISABLED",
-            "Database command acknowledgments are disabled in direct mode.",
-            410,
-        )
-    return {"ok": await request.app.state.kiosks.ack_hardware_command(
-        device, str(payload.id), payload.status, payload.code)}
+    raise ServiceError("LEGACY_HARDWARE_TRANSPORT_DISABLED",
+                       "Database command acknowledgments have been retired.", 410)
 
 
 @router.get("/public")

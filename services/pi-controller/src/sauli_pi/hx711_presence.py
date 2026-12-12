@@ -1,6 +1,6 @@
 """Workflow-scoped HX711 changes. Never infer occupancy from boot-tared zero.
 
-This is independent of door authorization and the switch code path.
+This is independent of door authorization.
 The door can open without HX711 readiness. Only stable weight changes can
 prove item movement, never a zero reading after boot tare. Bench estimates
 are approximate, not sensor-specific calibrated grams.

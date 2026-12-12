@@ -20,7 +20,7 @@ type Unit = {
     connection: "online" | "stale" | "offline";
     boot_id?: string | null;
     telemetry_seq?: number | null;
-    sensor_mode?: "switch" | "hx711" | null;
+    sensor_mode?: "hx711" | null;
     slots: Slot[];
   };
 };
@@ -32,7 +32,7 @@ const slotCodes = [
 // Firmware reports disabled channels; do not hide healthy channels on other units.
 
 // Calibrated grams when available; otherwise display the ESP bench estimate.
-// The bench estimate is visualization-only and does not enable real workflows.
+// Bench estimates are approximate; movement status is computed by the Pi.
 function liveGrams(slot: Slot | undefined): { value: number; estimated: boolean } | null {
   if (!slot?.ready || !slot.tare_ready || slot.fault) return null;
   if (typeof slot.grams === "number" && Number.isFinite(slot.grams)) {

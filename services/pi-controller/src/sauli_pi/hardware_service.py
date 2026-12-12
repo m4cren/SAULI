@@ -9,7 +9,6 @@ import hmac
 import json
 import logging
 import os
-import re
 import time
 from collections import deque
 from contextlib import asynccontextmanager
@@ -39,7 +38,7 @@ class ExpectedSlot(BaseModel):
 
 
 class SimulatedPresence(BaseModel):
-    """Operator-only logical switch change; no physical GPIO or ESP writes."""
+    """Operator-only logical test movement; no physical GPIO or ESP writes."""
     model_config = ConfigDict(extra="forbid")
     workflow_id: UUID
     assigned_slot: str = Field(pattern=r"^(P-0[1-8]|M-0[1-4])$")
@@ -76,23 +75,6 @@ def log_event(event: str, **fields: object) -> None:
     LOG.info("%s", json.dumps({"event": event, **fields}, sort_keys=True, separators=(",", ":")))
 
 
-def valid_presence_event(event: dict) -> bool:
-    """Match FastAPI's presence contract before an event enters the retry queue."""
-    event_id = event.get("event_id")
-    boot_id = event.get("boot_id")
-    kind = event.get("kind")
-    present = event.get("present")
-    return (
-        isinstance(event_id, str) and re.fullmatch(r"[a-zA-Z0-9_-]{1,80}", event_id) is not None
-        and isinstance(boot_id, str) and re.fullmatch(r"[a-zA-Z0-9_-]{1,40}", boot_id) is not None
-        and type(event.get("seq")) is int and event["seq"] >= 1
-        and isinstance(event.get("slot"), str) and event["slot"] in PRESENCE_SLOTS
-        and isinstance(kind, str) and kind in {"SENSOR_SNAPSHOT", "ITEM_PRESENT", "ITEM_REMOVED"}
-        and isinstance(present, bool)
-        and (kind == "SENSOR_SNAPSHOT" or present == (kind == "ITEM_PRESENT"))
-    )
-
-
 def load_hardware(path: Path) -> dict:
     value = json.loads(path.read_text(encoding="utf-8"))
     if value.get("mode") not in ("real", "simulation"):
@@ -103,7 +85,7 @@ def load_hardware(path: Path) -> dict:
     if value["sensor_simulation_enabled"] and (value["mode"] != "real"
                                                 or value.get("command_transport", "direct") != "direct"):
         raise ValueError("Sensor simulation requires real hardware in direct transport mode")
-    # HX711 is opt-in firmware; no switch behavior is changed by these settings.
+    # HX711 is the sole hardware item detector.
     for key, default, minimum, maximum in (
         ("hx711_pocket_change_threshold_g", 4.0, 3.0, 5.0),
         ("hx711_medium_change_threshold_g", 4.0, 3.0, 10.0),
@@ -132,8 +114,8 @@ def load_hardware(path: Path) -> dict:
         raise ValueError("Invalid hx711_slot_thresholds_g")
     value["hx711_slot_thresholds_g"] = overrides
     value["command_transport"] = value.get("command_transport", "direct")
-    if value["command_transport"] not in {"direct", "legacy"}:
-        raise ValueError("command_transport must be direct or legacy")
+    if value["command_transport"] != "direct":
+        raise ValueError("HX711 requires direct command transport")
     if value.get("enable_actuators") and not value.get("output_polarity_verified"):
         raise ValueError("Verify output polarity before enabling actuators")
     test_channel = value.get("solenoid_led_test_channel")
@@ -217,14 +199,12 @@ class HardwareService:
         self._observed_at: str | None = None
         self._publish_signal = asyncio.Event()
         self._pending_acks: deque[dict] = deque()
-        self._pending_presence: dict[str, dict] = {}
         self._direct_events: deque[dict] = deque(maxlen=128)
         self._security_events: deque[dict] = deque(maxlen=64)
         self._direct_event_signal = asyncio.Event()
         self._completion_snapshot_pending = False
         self._boot_recovery_snapshot_pending = (
             settings.get("command_transport", "legacy") == "direct")
-        self._presence_upload_failed = False
         self._last_unlock: dict | None = None
         incident_name = settings.get("direct_incident_queue_file")
         self._incident_queue_file = Path(incident_name) if incident_name else None
@@ -253,8 +233,6 @@ class HardwareService:
         self._last_guidance_sent = 0.0
         self._last_esp_connection = False
         self._esp_online = False
-        self._logged_presence_ids: deque[str] = deque(maxlen=256)
-        self._logged_presence_set: set[str] = set()
         self._buzzer_started: float | None = None
         # Short non-blocking acknowledgment after authorized solenoid activation.
         # An incident warning remains in control of the buzzer afterward.
@@ -770,19 +748,22 @@ class HardwareService:
                 "warning": self._local_warning_snapshot()}
 
     def _simulated_telemetry(self, telemetry: dict) -> dict:
-        if (self._weight_monitor is None and
-                (not self.settings.get("sensor_simulation_enabled", False)
-                 or not self._simulated_presence)):
-            return telemetry
-        # Only logical occupancy is overlaid. Real raw readings, faults,
-        # timestamps and physical door checks remain authoritative.
+        # Only the Pi detector may produce real logical occupancy. Old firmware
+        # and missing/invalid HX telemetry must never masquerade as presence.
         copy = json.loads(json.dumps(telemetry))
-        if self._weight_monitor is not None and copy.get("sensor_mode") == "hx711":
-            self._weight_monitor.overlay(copy)
+        if copy.get("sensor_mode") != "hx711":
+            return {**copy, "slots": []}
         for entry in copy.get("slots", []):
-            code = entry.get("code")
-            if code in self._simulated_presence:
-                entry["present"] = self._simulated_presence[code]
+            if isinstance(entry, dict):
+                entry["present"] = None
+                entry["movement_status"] = "unavailable"
+        if self._weight_monitor is not None:
+            self._weight_monitor.overlay(copy)
+        if self.settings.get("sensor_simulation_enabled", False):
+            for entry in copy.get("slots", []):
+                code = entry.get("code")
+                if code in self._simulated_presence:
+                    entry["present"] = self._simulated_presence[code]
         return copy
 
     async def _observe_local_presence(self, slot: str, present: bool) -> None:
@@ -794,6 +775,11 @@ class HardwareService:
             await self._refresh_guidance()
 
     async def _observe_local_telemetry(self, telemetry: dict) -> None:
+        if telemetry.get("sensor_mode") != "hx711":
+            if self._hx_session is not None:
+                self._hx_session.invalid = True
+            self._hx_monitor_error = "hx711_mode_required"
+            return
         if (self._local_operation is not None and telemetry.get("sensor_mode") == "hx711"
                 and self._hx_session is None):
             # At unlock we may have caught the ESP before it finished startup
@@ -861,8 +847,8 @@ class HardwareService:
         observed = {row.get("code"): row for row in readings if isinstance(row, dict)}
         if set(observed) != PRESENCE_SLOTS:
             return None, "SENSOR_DATA_INCOMPLETE"
-        monitor = self._hx_session if telemetry.get("sensor_mode") == "hx711" else None
-        if telemetry.get("sensor_mode") == "hx711" and monitor is None:
+        monitor = self._hx_session
+        if telemetry.get("sensor_mode") != "hx711" or monitor is None:
             return None, "SENSOR_DATA_INCOMPLETE"
         if monitor is not None and monitor.settling:
             return None, "SENSOR_SETTLING"
@@ -913,7 +899,7 @@ class HardwareService:
             "sensor_source": ("operator_simulation"
                 if self.settings.get("sensor_simulation_enabled", False)
                 else "esp32_hx711_bench_partial" if bench_missing
-                else "esp32_hx711" if self._hx_session is not None else "esp32_switch"),
+                else "esp32_hx711"),
         }, None
 
     async def _try_local_completion(self, telemetry: dict) -> bool:
@@ -1060,7 +1046,7 @@ class HardwareService:
                 "backend": self.backend, "pi": self.gpio.snapshot(),
                 "esp": esp,
                 "events": self.events[:64],
-                "pending_presence_count": 0 if self.direct_mode else len(self._pending_presence),
+                "pending_presence_count": 0,
                 "last_unlock": self._last_unlock,
                 # Persisted pre-activation validator rejections. Recovery also
                 # checks matching command, closed reeds and no actuation proof.
@@ -1325,47 +1311,6 @@ class HardwareService:
                         await self.esp.send({"v": 1, "type": "snapshot"})
                     except ConnectionError:
                         self.event("esp_disconnected")
-                elif message["type"] == "event":
-                    event = {key: message.get(key) for key in
-                             ("event_id", "boot_id", "seq", "slot", "kind", "present")}
-                    if valid_presence_event(event):
-                        if self.direct_mode:
-                            await self._observe_local_presence(
-                                event["slot"], self._simulated_presence.get(
-                                    event["slot"], event["present"]))
-                            # The local monitor has already consumed the event.
-                            # Only genuine incident transitions enter the durable
-                            # backend queue; routine sensor changes stay local.
-                            try:
-                                await self.esp.send({"v": 1, "type": "event_ack",
-                                                     "event_id": event["event_id"]})
-                            except ConnectionError:
-                                self.event("esp_disconnected")
-                            continue
-                        if len(self._pending_presence) < 128 or event["event_id"] in self._pending_presence:
-                            self._pending_presence[event["event_id"]] = event
-                            self._publish_signal.set()
-                            if (event["kind"] != "SENSOR_SNAPSHOT" and
-                                    event["event_id"] not in self._logged_presence_set):
-                                if len(self._logged_presence_ids) == self._logged_presence_ids.maxlen:
-                                    self._logged_presence_set.discard(self._logged_presence_ids[0])
-                                self._logged_presence_ids.append(event["event_id"])
-                                self._logged_presence_set.add(event["event_id"])
-                                log_event("presence_change", slot=event["slot"],
-                                          previous=not event["present"], current=event["present"],
-                                          event_id=event["event_id"])
-                    else:
-                        # An API 422 would otherwise block all later events and heartbeats.
-                        # Discard the bad frame and ask the ESP for a fresh baseline.
-                        self.esp.error = "invalid_presence_event"
-                        self._changed()
-                        event_id = event.get("event_id")
-                        if isinstance(event_id, str) and 0 < len(event_id) <= 80:
-                            try:
-                                await self.esp.send({"v": 1, "type": "event_ack", "event_id": event_id})
-                                await self.esp.send({"v": 1, "type": "snapshot"})
-                            except ConnectionError:
-                                self.event("esp_disconnected")
                 else:
                     self._changed()
                     if self.direct_mode and message["type"] == "telemetry":
@@ -1427,7 +1372,7 @@ class HardwareService:
             queued = (self._security_events if security_event else self._direct_events)[0]
             durable_completion = queued.get("durable") is True
             payload = {"snapshot": queued.get("snapshot") or self.snapshot(),
-                       "presence": queued.get("presence")}
+                       "presence": None}
             try:
                 result = await asyncio.to_thread(
                     request_json, self.config.backend_url, "/api/hardware/workflow-event",
@@ -1463,13 +1408,6 @@ class HardwareService:
                             await self.esp.send({"v": 1, "type": "snapshot"})
                         except ConnectionError:
                             pass
-                presence = queued.get("presence")
-                if presence and self.esp.serial is not None:
-                    try:
-                        await self.esp.send({"v": 1, "type": "event_ack",
-                                             "event_id": presence["event_id"]})
-                    except ConnectionError:
-                        pass
                 if security_event:
                     self._security_events.popleft()
                     self._save_security_events()
@@ -1530,31 +1468,6 @@ class HardwareService:
                               status=self._pending_acks[0]["status"],
                               accepted=isinstance(result, dict) and result.get("ok") is True)
                     self._pending_acks.popleft()
-                while self._pending_presence:
-                    event_id, event = next(iter(self._pending_presence.items()))
-                    operation = "presence"
-                    operation_command_id = None
-                    operation_slot = event["slot"]
-                    try:
-                        await asyncio.to_thread(request_json, self.config.backend_url,
-                                                "/api/hardware/presence", event, self.credential)
-                    except DeviceApiError as exc:
-                        # Keep the event queued, but still send a heartbeat so
-                        # the backend can observe the Pi and return guidance.
-                        if not self._presence_upload_failed:
-                            log_event("backend_communication_error", operation="presence",
-                                      slot=operation_slot, status_code=exc.status_code)
-                        self._presence_upload_failed = True
-                        break
-                    if self._presence_upload_failed:
-                        log_event("presence_upload_recovered", slot=operation_slot)
-                        self._presence_upload_failed = False
-                    self._pending_presence.pop(event_id, None)
-                    if self.esp.serial is not None:
-                        try:
-                            await self.esp.send({"v": 1, "type": "event_ack", "event_id": event_id})
-                        except ConnectionError:
-                            pass  # ESP resends; the backend deduplicates the event ID.
                 sent_sequence = self._sequence
                 operation = "heartbeat"
                 operation_slot = None

@@ -20,7 +20,6 @@ from sauli_pi.hardware_service import (
     HardwareService,
     configure_logging,
     load_hardware,
-    valid_presence_event,
 )
 from sauli_pi.workflows.door import DoorWorkflow
 
@@ -102,7 +101,7 @@ def test_esp_reboot_invalidates_prior_sensor_snapshot():
         def __init__(self):
             self.frames = [
                 encode_frame({"v": 1, "type": "hello", "boot_id": "boot-a"}) +
-                encode_frame({"v": 1, "type": "telemetry", "seq": 7, "slots": []}),
+                encode_frame({"v": 1, "type": "telemetry", "sensor_mode": "hx711", "seq": 7, "slots": []}),
                 encode_frame({"v": 1, "type": "hello", "boot_id": "boot-b"}),
             ]
 
@@ -121,149 +120,6 @@ def test_esp_reboot_invalidates_prior_sensor_snapshot():
         assert link.snapshot()["boot_id"] == "boot-b"
 
     asyncio.run(exercise())
-
-
-@pytest.mark.parametrize("queued_event", [False, True])
-def test_reboot_snapshot_reaches_backend_after_queued_presence(monkeypatch, tmp_path: Path,
-                                                               queued_event: bool):
-    device = str(uuid4())
-    config = Config("https://api.example.test", "https://app.example.test", "KIOSK-A",
-                    "SAULI-A", tmp_path / "credential")
-    settings = {"mode": "real", "device_id": device,
-                "reed_closed_level": {"pocket": 0, "medium": 0},
-                "output_active_high": {name: True for name in GPIOController.OUTPUTS},
-                "enable_actuators": False, "telemetry_interval_seconds": 0.25,
-                "telemetry_min_gap_seconds": 0.1}
-    service = HardwareService(config, settings)
-    service.esp.serial = object()
-    service.esp.boot_id = "reboot_2"
-    service.esp.last_seen = time.monotonic()
-    service.esp.last_telemetry_at = service.esp.last_seen
-    service.esp.telemetry_at = datetime.now(UTC).isoformat()
-    slots = [{"code": code, "ready": True, "calibrated": True,
-              "present": code != "P-01", "fault": None}
-             for code in sorted({f"P-{number:02d}" for number in range(1, 9)} |
-                                {f"M-{number:02d}" for number in range(1, 5)})]
-    service.esp.last_telemetry = {"v": 1, "type": "telemetry", "seq": 1,
-                                  "uptime_ms": 500, "slots": slots}
-    if queued_event:
-        service._pending_presence["reboot_2-1"] = {
-            "event_id": "reboot_2-1", "boot_id": "reboot_2", "seq": 1,
-            "slot": "P-01", "kind": "SENSOR_SNAPSHOT", "present": False}
-    calls = []
-    guidance_applied = asyncio.Event()
-    modes = {row["code"]: "OFF" for row in slots}
-    modes["P-01"] = "SOS_BLINK"
-
-    def fake_request(_origin, path, payload, _credential):
-        calls.append((path, payload))
-        if path == "/api/hardware/heartbeat":
-            return {"commands": [], "guidance": {"modes": modes, "buzzer": True}}
-        return {"ok": True}
-
-    async def fake_send(message):
-        if message.get("action") == "set_all_lights":
-            guidance_applied.set()
-
-    monkeypatch.setattr("sauli_pi.hardware_service.request_json", fake_request)
-    service.esp.send = fake_send
-
-    async def exercise():
-        publisher = asyncio.create_task(service._publish_loop())
-        try:
-            await asyncio.wait_for(guidance_applied.wait(), timeout=1)
-        finally:
-            publisher.cancel()
-            await asyncio.gather(publisher, return_exceptions=True)
-
-    asyncio.run(exercise())
-    paths = [path for path, _ in calls]
-    assert paths == (["/api/hardware/presence"] if queued_event else []) + [
-        "/api/hardware/heartbeat"]
-    heartbeat = calls[-1][1]["snapshot"]
-    assert heartbeat["esp"]["boot_id"] == "reboot_2"
-    assert heartbeat["esp"]["connection"] == "online"
-    assert heartbeat["esp"]["telemetry"]["slots"] == slots
-    assert heartbeat["pending_presence_count"] == 0
-    assert not any(service.gpio.outputs.values())
-
-
-@pytest.mark.parametrize("door,pin", [("pocket", 27), ("medium", 23)])
-def test_failed_presence_upload_does_not_starve_heartbeat_or_unlock(
-        monkeypatch, tmp_path: Path, hardware_caplog, door: str, pin: int):
-    device = str(uuid4())
-    config = Config("https://api.example.test", "https://app.example.test", "KIOSK-A",
-                    "SAULI-A", tmp_path / "credential")
-    settings = {"mode": "real", "device_id": device,
-                "reed_closed_level": {"pocket": 0, "medium": 0},
-                "output_active_high": {name: True for name in GPIOController.OUTPUTS},
-                "enable_actuators": True, "output_polarity_verified": True,
-                "telemetry_interval_seconds": 0.25, "telemetry_min_gap_seconds": 0.1}
-    service = HardwareService(config, settings)
-    service.gpio = GPIOController(simulation=True,
-                                  closed_level={"pocket": 0, "medium": 0},
-                                  active_high={name: True for name in GPIOController.OUTPUTS},
-                                  max_hold_seconds=300, allow_outputs=True)
-    service.gpio.open()
-    service.gpio.set_simulated_door(door, 0)
-    service.gpio.doors[door].update(0, now=time.monotonic() + 0.1)
-    service._pending_presence["boot_1-1"] = {
-        "event_id": "boot_1-1", "boot_id": "boot_1", "seq": 1,
-        "slot": "P-01" if door == "pocket" else "M-01",
-        "kind": "SENSOR_SNAPSHOT", "present": False,
-    }
-    command_id = str(uuid4())
-    command = {"id": command_id, "device_id": device,
-               "action": f"pulse_{door}",
-               "expires_at": (datetime.now(UTC) + timedelta(seconds=5)).isoformat()}
-    presence_attempts = 0
-    heartbeat_counts = []
-    acknowledgments = []
-
-    def fake_request(_origin, path, payload, _credential):
-        nonlocal presence_attempts
-        if path == "/api/hardware/presence":
-            presence_attempts += 1
-            if presence_attempts == 1:
-                raise DeviceApiError("private-provider-response-never-log", status_code=503)
-            return {"ok": True}
-        if path == "/api/hardware/heartbeat":
-            pending = payload["snapshot"]["pending_presence_count"]
-            heartbeat_counts.append(pending)
-            return {"commands": [command] if pending == 0 and len(heartbeat_counts) == 2
-                    else [], "guidance": {}}
-        assert path == "/api/hardware/ack"
-        acknowledgments.append(payload.copy())
-        return {"ok": True}
-
-    monkeypatch.setattr("sauli_pi.hardware_service.request_json", fake_request)
-
-    async def exercise():
-        publisher = asyncio.create_task(service._publish_loop())
-        try:
-            async with asyncio.timeout(3):
-                while not acknowledgments:
-                    await asyncio.sleep(0.01)
-        finally:
-            publisher.cancel()
-            await asyncio.gather(publisher, return_exceptions=True)
-
-    asyncio.run(exercise())
-    # No GPIO sample loop runs in this mocked publisher test. Advance the
-    # short unlock buzzer acknowledgment before checking idle outputs.
-    service._unlock_chime_until = time.monotonic() - 0.1
-    service._set_buzzer(False)
-    service.gpio.close()
-    assert presence_attempts == 2
-    assert heartbeat_counts[:2] == [1, 0]
-    assert acknowledgments == [{"id": command_id, "status": "acked",
-                                "code": "unlock_held"}]
-    assert not any(service.gpio.outputs.values())
-    assert service.snapshot()["last_unlock"]["status"] == "completed"
-    events = hardware_log_events(hardware_caplog)
-    assert [(event["gpio"], event["state"]) for event in events
-            if event["event"] == "solenoid_hold"] == [(pin, "activated")]
-    assert "private-provider-response-never-log" not in hardware_caplog.text
 
 
 def test_reed_polarity_and_debounce():
@@ -728,94 +584,6 @@ def test_silent_esp_read_does_not_block_gpio_sampling(tmp_path: Path):
     assert samples >= 4
 
 
-def test_invalid_esp_presence_does_not_enter_backend_retry_queue(tmp_path: Path):
-    config = Config("https://api.example.test", "https://app.example.test", "KIOSK-A",
-                    "SAULI-A", tmp_path / "credential")
-    settings = {"mode": "simulation", "reed_closed_level": {"pocket": 0, "medium": 0},
-                "output_active_high": {name: True for name in GPIOController.OUTPUTS}}
-    service = HardwareService(config, settings)
-    service.esp.serial = object()
-    invalid = {"v": 1, "type": "event", "event_id": "boot-1", "boot_id": "boot",
-               "seq": 1, "slot": "P-01", "kind": "ITEM_REMOVED", "present": True}
-    valid = {**invalid, "event_id": "boot-2", "seq": 2, "slot": "P-02",
-             "kind": "ITEM_PRESENT"}
-    assert valid_presence_event(invalid) is False
-    assert valid_presence_event({**valid, "seq": True}) is False
-    assert valid_presence_event({**valid, "slot": "P-99"}) is False
-    assert valid_presence_event(valid) is True
-    sent = []
-    reads = 0
-
-    async def read():
-        nonlocal reads
-        reads += 1
-        return [invalid, valid] if reads == 1 else []
-
-    async def send(message):
-        sent.append(message)
-
-    service.esp.read = read
-    service.esp.send = send
-
-    async def exercise():
-        task = asyncio.create_task(service._esp_loop())
-        await asyncio.sleep(0.08)
-        task.cancel()
-        await asyncio.gather(task, return_exceptions=True)
-
-    asyncio.run(exercise())
-    assert list(service._pending_presence) == ["boot-2"]
-    assert {"v": 1, "type": "event_ack", "event_id": "boot-1"} in sent
-    assert {"v": 1, "type": "snapshot"} in sent
-
-
-def test_esp_connection_and_presence_logs_omit_repeated_snapshots(tmp_path: Path, hardware_caplog):
-    config = Config("https://api.example.test", "https://app.example.test", "KIOSK-A",
-                    "SAULI-A", tmp_path / "credential")
-    settings = {"mode": "real", "reed_closed_level": {"pocket": 0, "medium": 0},
-                "output_active_high": {name: True for name in GPIOController.OUTPUTS}}
-    service = HardwareService(config, settings)
-    service.esp.serial = object()
-    change = {"type": "event", "event_id": "boot-1", "boot_id": "boot", "seq": 1,
-              "slot": "P-01", "kind": "ITEM_PRESENT", "present": True}
-    baseline = {**change, "event_id": "boot-2", "seq": 2,
-                "kind": "SENSOR_SNAPSHOT"}
-    batches = [[{"type": "hello", "boot_id": "boot"}, change], [change, baseline]]
-
-    async def read():
-        if batches:
-            return batches.pop(0)
-        service.esp.serial = None
-        await asyncio.sleep(0.01)
-        return []
-
-    async def send(_message):
-        return None
-
-    service.esp.read = read
-    service.esp.send = send
-
-    def offline_connect():
-        raise OSError("disconnected")
-
-    service.esp.connect = offline_connect
-
-    async def exercise():
-        task = asyncio.create_task(service._esp_loop())
-        await asyncio.sleep(0.08)
-        task.cancel()
-        await asyncio.gather(task, return_exceptions=True)
-
-    asyncio.run(exercise())
-    events = hardware_log_events(hardware_caplog)
-    assert [event["state"] for event in events if event["event"] == "esp_connection"] == [
-        "connected", "disconnected", "unavailable"]
-    assert [event for event in events if event["event"] == "presence_change"] == [
-        {"event": "presence_change", "slot": "P-01", "previous": False,
-         "current": True, "event_id": "boot-1"}]
-    assert not any(event["event"] in {"heartbeat", "sensor_snapshot"} for event in events)
-
-
 def test_guidance_clears_lights_and_buzzer_on_invalid_or_lost_backend(tmp_path: Path):
     config = Config("https://api.example.test", "https://app.example.test", "KIOSK-A",
                     "SAULI-A", tmp_path / "credential")
@@ -859,3 +627,28 @@ def test_guidance_clears_lights_and_buzzer_on_invalid_or_lost_backend(tmp_path: 
 
 def test_identify_frame_is_supported_for_repeatable_esp_boot_handshake():
     assert encode_frame({"v": 1, "type": "identify"}) == b'{"v":1,"type":"identify"}\n'
+
+
+def test_retired_item_event_frames_and_non_hx_telemetry_are_not_presence():
+    event = b'{"v":1,"type":"event","kind":"ITEM_PRESENT","present":true}\n'
+    decoder = FrameDecoder()
+    assert decoder.feed(event) == []
+    assert decoder.dropped == 1
+
+    class Frames:
+        def read(self, _size):
+            return encode_frame({"v": 1, "type": "telemetry", "sensor_mode": "switch",
+                                 "seq": 1, "slots": [{"code": "P-01", "present": True}]})
+
+    link = EspLink()
+    link.serial = Frames()
+    asyncio.run(link.read())
+    assert link.snapshot()["telemetry"] is None
+    assert link.error == "hx711_mode_required"
+
+
+def test_legacy_transport_config_is_not_supported(tmp_path):
+    file = tmp_path / "hardware.json"
+    file.write_text('{"mode":"simulation","command_transport":"legacy"}')
+    with pytest.raises(ValueError, match="HX711 requires direct"):
+        load_hardware(file)

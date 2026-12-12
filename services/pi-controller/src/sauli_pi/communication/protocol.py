@@ -5,7 +5,7 @@ import json
 VERSION = 1
 MAX_FRAME = 4096
 ALLOWED_TYPES = {"identify", "hello", "status", "ping", "pong", "telemetry", "command", "ack", "error",
-                 "event", "event_ack", "snapshot"}
+                 "snapshot"}
 
 
 class FrameError(ValueError):

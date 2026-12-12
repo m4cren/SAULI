@@ -49,40 +49,6 @@ def test_direct_local_workflow_fields_validate_and_preserve_completion():
     assert parsed["local_completion"] == row["local_completion"]
 
 
-@pytest.mark.parametrize("sensor_mode", ["hx711", "switch", None])
-def test_workflow_event_preserves_sensor_mode_for_completion_rpc(sensor_mode):
-    device = {"id": str(uuid4()), "unit_id": str(uuid4())}
-    app = create_app(Settings(supabase_url=None, supabase_service_role_key=None,
-                              emailjs_enabled=False, hardware_transport="direct"))
-    app.dependency_overrides[get_device] = lambda: device
-    repository = SupabaseKioskRepository(None, hardware_transport="direct")
-    calls = []
-
-    async def rpc(name, params):
-        calls.append((name, params))
-        return {"phase": "completed", "finalized": True}
-
-    repository.rpc = rpc
-    app.state.kiosks = repository
-    data = snapshot()
-    telemetry = {"v": 1, "type": "telemetry", "seq": 42,
-                 "uptime_ms": 500, "slots": []}
-    if sensor_mode is not None:
-        telemetry["sensor_mode"] = sensor_mode
-    data["esp"] = {"connection": "online", "telemetry": telemetry}
-    data["local_completion"] = {"verified": True,
-                                "sensor_source": "esp32_hx711_bench_partial"}
-    with TestClient(app) as client:
-        response = client.post("/api/hardware/workflow-event", json={"snapshot": data})
-    assert response.status_code == 200
-    assert len(calls) == 1
-    name, params = calls[0]
-    assert name == "sauli_reconcile_local_hardware_completion"
-    forwarded = params["p_snapshot"]
-    assert forwarded["esp"]["telemetry"]["sensor_mode"] == sensor_mode
-    assert forwarded["local_completion"] == data["local_completion"]
-
-
 def test_legacy_heartbeat_preserves_unknown_pending_queue():
     assert HardwareSnapshot.model_validate(snapshot()).pending_presence_count is None
     assert HardwareSnapshot.model_validate({
@@ -99,164 +65,6 @@ def test_hardware_heartbeat_rejects_anonymous_and_simulated_payload():
         data = snapshot()
         data["pi"]["mode"] = "simulation"
         assert client.post("/api/hardware/heartbeat", json={"snapshot": data}).status_code == 422
-
-
-def test_authenticated_heartbeat_uses_bound_device_and_strips_untrusted_fields():
-    device = {"id": str(uuid4()), "unit_id": str(uuid4())}
-    app = create_app(Settings(supabase_url=None, supabase_service_role_key=None,
-                              emailjs_enabled=False, hardware_transport="legacy"))
-    app.dependency_overrides[get_device] = lambda: device
-
-    class Kiosks:
-        async def hardware_heartbeat(self, incoming, data):
-            assert incoming == device
-            assert "secret" not in data
-            assert data["sequence"] == 42
-            assert data["observed_at"] == "2026-11-07T12:00:00Z"
-            assert data["pi"]["lock_feedback"] == "unavailable"
-            assert data["events"][0]["kind"] == "command_completed"
-            assert "private_note" not in data["events"][0]
-            assert data["esp"]["boot_id"] == "boot_123"
-            assert data["esp"]["telemetry_at"] == "2026-11-07T12:00:00Z"
-            assert data["pending_presence_count"] == 2
-
-        async def claim_hardware_commands(self, incoming):
-            raise AssertionError("A heartbeat with pending presence must not claim commands")
-
-        async def hardware_guidance(self, incoming):
-            assert incoming == device
-            return {"modes": {"P-01": "OFF"}, "buzzer": False}
-
-    app.state.kiosks = Kiosks()
-    data = snapshot()
-    data["secret"] = "must-be-dropped"
-    data["sequence"] = 42
-    data["observed_at"] = "2026-11-07T12:00:00Z"
-    data["esp"]["boot_id"] = "boot_123"
-    data["esp"]["telemetry_at"] = "2026-11-07T12:00:00Z"
-    data["pending_presence_count"] = 2
-    data["events"] = [{"at": "2026-11-07T12:00:00Z", "kind": "command_completed",
-                       "command_id": str(uuid4()), "private_note": "must-be-dropped"}]
-    with TestClient(app) as client:
-        response = client.post("/api/hardware/heartbeat", json={"snapshot": data})
-    assert response.status_code == 200
-    assert response.json() == {"device_id": device["id"], "commands": [],
-                               "guidance": {"modes": {"P-01": "OFF"}, "buzzer": False}}
-
-
-def test_fresh_reboot_snapshot_is_reconciled_before_alarm_guidance():
-    device = {"id": str(uuid4()), "unit_id": str(uuid4())}
-    app = create_app(Settings(supabase_url=None, supabase_service_role_key=None,
-                              emailjs_enabled=False, hardware_transport="legacy"))
-    app.dependency_overrides[get_device] = lambda: device
-    calls = []
-    slots = [
-        {"code": code, "ready": True, "calibrated": True,
-         "present": code != "P-01", "fault": None}
-        for code in [*(f"P-{number:02d}" for number in range(1, 9)),
-                     *(f"M-{number:02d}" for number in range(1, 5))]
-    ]
-
-    class Kiosks:
-        async def hardware_heartbeat(self, incoming, data):
-            calls.append("reconcile")
-            assert incoming == device
-            assert data["esp"]["boot_id"] == "reboot_2"
-            assert data["esp"]["connection"] == "online"
-            observed = data["esp"]["telemetry"]["slots"]
-            assert len(observed) == 12
-            assert [(row["code"], row["present"], row["ready"]) for row in observed] == [
-                (row["code"], row["present"], row["ready"]) for row in slots]
-            assert data["pending_presence_count"] == 0
-
-        async def claim_hardware_commands(self, incoming):
-            calls.append("claim")
-            assert incoming == device
-            return []
-
-        async def hardware_guidance(self, incoming):
-            calls.append("guidance")
-            assert incoming == device
-            return {"modes": {"P-01": "SOS_BLINK"}, "buzzer": True}
-
-    app.state.kiosks = Kiosks()
-    data = snapshot()
-    data["esp"] = {"connection": "online", "boot_id": "reboot_2",
-                   "telemetry_at": datetime.now(UTC).isoformat(),
-                   "telemetry": {"v": 1, "type": "telemetry", "seq": 1,
-                                 "uptime_ms": 500, "slots": slots}}
-    data["pending_presence_count"] = 0
-    with TestClient(app) as client:
-        response = client.post("/api/hardware/heartbeat", json={"snapshot": data})
-    assert response.status_code == 200
-    assert calls == ["reconcile", "guidance", "claim"]
-    assert response.json()["guidance"] == {"modes": {"P-01": "SOS_BLINK"}, "buzzer": True}
-
-
-def test_guidance_outage_does_not_claim_an_unlock_command():
-    device = {"id": str(uuid4()), "unit_id": str(uuid4())}
-    app = create_app(Settings(supabase_url=None, supabase_service_role_key=None,
-                              emailjs_enabled=False, hardware_transport="legacy"))
-    app.dependency_overrides[get_device] = lambda: device
-    calls = []
-
-    class Kiosks:
-        async def hardware_heartbeat(self, incoming, _snapshot):
-            assert incoming == device
-            calls.append("reconcile")
-
-        async def hardware_guidance(self, incoming):
-            assert incoming == device
-            calls.append("guidance")
-            raise ServiceError("SUPABASE_UNAVAILABLE", "Hardware service is unavailable.", 503)
-
-        async def claim_hardware_commands(self, _incoming):
-            calls.append("claim")
-            return [{"id": str(uuid4()), "kind": "unlock"}]
-
-    app.state.kiosks = Kiosks()
-    with TestClient(app) as client:
-        response = client.post("/api/hardware/heartbeat", json={"snapshot": snapshot()})
-    assert response.status_code == 503
-    assert calls == ["reconcile", "guidance"]
-
-
-def test_heartbeat_claims_queued_command_after_transient_503():
-    device = {"id": str(uuid4()), "unit_id": str(uuid4())}
-    command_id = str(uuid4())
-    app = create_app(Settings(supabase_url=None, supabase_service_role_key=None,
-                              emailjs_enabled=False, hardware_transport="legacy"))
-    app.dependency_overrides[get_device] = lambda: device
-    calls = []
-
-    class Kiosks:
-        async def hardware_heartbeat(self, incoming, data):
-            assert incoming == device
-            assert data["pending_presence_count"] == 0
-            calls.append("reconcile")
-            if calls.count("reconcile") == 1:
-                raise ServiceError("SUPABASE_UNAVAILABLE", "Hardware service is unavailable.", 503)
-
-        async def hardware_guidance(self, incoming):
-            assert incoming == device
-            calls.append("guidance")
-            return {"modes": {}, "buzzer": False}
-
-        async def claim_hardware_commands(self, incoming):
-            assert incoming == device
-            calls.append("claim")
-            return [{"id": command_id, "action": "pulse_pocket"}]
-
-    app.state.kiosks = Kiosks()
-    data = snapshot()
-    data["pending_presence_count"] = 0
-    with TestClient(app) as client:
-        first = client.post("/api/hardware/heartbeat", json={"snapshot": data})
-        second = client.post("/api/hardware/heartbeat", json={"snapshot": data})
-    assert first.status_code == 503
-    assert second.status_code == 200
-    assert second.json()["commands"] == [{"id": command_id, "action": "pulse_pocket"}]
-    assert calls == ["reconcile", "reconcile", "guidance", "claim"]
 
 
 def test_hardware_guidance_retries_read_error_without_replaying_commands(monkeypatch):
@@ -329,29 +137,6 @@ def test_public_status_is_read_only_and_admin_control_disabled_by_default():
         assert response.headers["cache-control"] == "no-store, max-age=0"
         assert client.post("/api/hardware/admin/test-command", json={
             "device_id": str(uuid4()), "action": "pulse_pocket"}).status_code in (401, 403)
-
-
-def test_presence_events_are_device_scoped_and_validate_transitions():
-    device = {"id": str(uuid4()), "unit_id": str(uuid4())}
-    app = create_app(Settings(supabase_url=None, supabase_service_role_key=None,
-                              emailjs_enabled=False, hardware_transport="legacy"))
-    class Kiosks:
-        async def device_from_credential(self, _credential):
-            return None
-        async def apply_hardware_presence(self, incoming, event):
-            assert incoming == device
-            assert event == {"event_id": "boot-1", "boot_id": "boot", "seq": 1,
-                             "slot": "P-01", "kind": "ITEM_PRESENT", "present": True}
-            return {"ok": True, "duplicate": False}
-    app.state.kiosks = Kiosks()
-    payload = {"event_id": "boot-1", "boot_id": "boot", "seq": 1,
-               "slot": "P-01", "kind": "ITEM_PRESENT", "present": True}
-    with TestClient(app) as client:
-        assert client.post("/api/hardware/presence", json=payload).status_code == 403
-        app.dependency_overrides[get_device] = lambda: device
-        assert client.post("/api/hardware/presence", json=payload).json()["ok"] is True
-        assert client.post("/api/hardware/presence", json={**payload, "present": False}).status_code == 422
-        assert client.post("/api/hardware/presence", json={**payload, "slot": "P-09"}).status_code == 422
 
 
 def test_workflow_and_capture_light_require_kiosk_session():
@@ -625,3 +410,52 @@ def test_unlock_retry_routes_forward_the_correct_kiosk_identity():
             "status": "pending",
         }
     assert calls == [(kiosk, item_id, None, {}), (kiosk, None, session_id, {})]
+
+
+def test_retired_presence_endpoint_cannot_mutate_records():
+    app = create_app(Settings(supabase_url=None, supabase_service_role_key=None,
+                              emailjs_enabled=False))
+    app.dependency_overrides[get_device] = lambda: {"id": str(uuid4()), "unit_id": str(uuid4())}
+    class Kiosks:
+        def __getattr__(self, name):
+            raise AssertionError(f"Retired sensor path called {name}")
+    app.state.kiosks = Kiosks()
+    with TestClient(app) as client:
+        assert client.post("/api/hardware/presence", json={}).status_code == 410
+        assert client.post("/api/hardware/heartbeat", json={"snapshot": snapshot()}).status_code == 410
+        event = {"event_id": "boot-1", "boot_id": "boot", "seq": 1,
+                 "slot": "P-01", "kind": "ITEM_PRESENT", "present": True}
+        assert client.post("/api/hardware/workflow-event", json={"snapshot": snapshot(),
+                           "presence": event}).status_code == 410
+
+
+def test_hx711_completion_metadata_survives_api_validation_and_rpc():
+    device = {"id": str(uuid4()), "unit_id": str(uuid4())}
+    app = create_app(Settings(supabase_url=None, supabase_service_role_key=None,
+                              emailjs_enabled=False))
+    app.dependency_overrides[get_device] = lambda: device
+    repository = SupabaseKioskRepository(None, hardware_transport="direct")
+    calls = []
+    async def rpc(name, params):
+        calls.append((name, params))
+        return {"phase": "completed", "finalized": True}
+    repository.rpc = rpc
+    app.state.kiosks = repository
+    data = snapshot()
+    data["esp"] = {"connection": "online", "telemetry": {
+        "v": 1, "type": "telemetry", "seq": 42, "uptime_ms": 500, "sensor_mode": "hx711",
+        "slots": [{"code": "P-01", "ready": True, "tare_ready": True,
+                   "bench_estimated_grams": 5.0, "baseline_g": 0.0,
+                   "weight_change_g": 5.0, "movement_status": "increased", "present": True}]}}
+    data["local_completion"] = {"verified": True, "sensor_source": "esp32_hx711_bench_partial"}
+    with TestClient(app) as client:
+        assert client.post("/api/hardware/workflow-event", json={"snapshot": data}).status_code == 200
+        data["esp"]["telemetry"]["sensor_mode"] = "switch"
+        assert client.post("/api/hardware/workflow-event", json={"snapshot": data}).status_code == 422
+    assert len(calls) == 1
+    name, params = calls[0]
+    assert name == "sauli_reconcile_local_hardware_completion"
+    telemetry = params["p_snapshot"]["esp"]["telemetry"]
+    assert telemetry["sensor_mode"] == "hx711"
+    assert telemetry["slots"][0]["movement_status"] == "increased"
+    assert telemetry["slots"][0]["bench_estimated_grams"] == 5.0

@@ -1,6 +1,7 @@
 """Mocked GPIO proof for authenticated direct command delivery."""
 
 import asyncio
+import copy
 import base64
 import hashlib
 import hmac
@@ -59,9 +60,11 @@ def make_service(tmp_path, device_id: str, *, mismatch: bool = False):
          "present": False}
         for number in range(1, 5)
     ]
+    for row in slots:
+        row.update(grams=0.0, tare_ready=True, calibrated=True)
     service.esp.last_telemetry = {
         "v": 1, "type": "telemetry", "seq": 1,
-        "uptime_ms": 100, "slots": slots,
+        "uptime_ms": 100, "sensor_mode": "hx711", "slots": slots,
     }
     return service, settings
 
@@ -106,19 +109,23 @@ def set_door(service, door: str, state: str) -> None:
     service.record_door_changes()
 
 
-def final_telemetry(service, payload: dict, seq: int) -> dict:
+async def feed_weight(service, payload, *, moved=True, count=2):
+    """Feed distinct HX711 measurements through the actual Pi detector."""
     assigned = payload["assigned_slot"]
-    initial = {row["code"]: row["present"] for row in payload["expected_slots"]}
-    initial[assigned] = not initial[assigned]
-    telemetry = {
-        "v": 1, "type": "telemetry", "seq": seq, "uptime_ms": 200,
-        "slots": [{"code": code, "ready": True, "fault": None,
-                   "present": initial[code]} for code in sorted(initial)],
-    }
-    service.esp.last_seen = time.monotonic()
-    service.esp.last_telemetry_at = service.esp.last_seen
-    service.esp.telemetry_at = datetime.now(UTC).isoformat()
-    service.esp.last_telemetry = telemetry
+    initial = next(row["present"] for row in payload["expected_slots"]
+                   if row["code"] == assigned)
+    for _ in range(count):
+        telemetry = copy.deepcopy(service.esp.last_telemetry)
+        telemetry["seq"] += 1
+        for row in telemetry["slots"]:
+            row["present"] = None  # no raw firmware occupancy
+            if row["code"] == assigned and moved:
+                row["grams"] = -10.0 if initial else 10.0
+        service.esp.last_seen = time.monotonic()
+        service.esp.last_telemetry_at = service.esp.last_seen
+        service.esp.telemetry_at = datetime.now(UTC).isoformat()
+        service.esp.last_telemetry = telemetry
+        await service._observe_local_telemetry(telemetry)
     return telemetry
 
 
@@ -496,12 +503,12 @@ def test_local_post_close_verification_lowers_correct_gpio_before_backend(
     target = operation == "deposit"
 
     async def exercise():
-        await service._observe_local_presence(assigned, target)
+        await feed_weight(service, payload)
         assert service._local_operation["phase"] == "item_verified"
         set_door(service, door, "closed")
         assert service._local_operation["phase"] == "door_closed"
         assert service.gpio.outputs[f"{door}_solenoid"] is True
-        telemetry = final_telemetry(service, payload, seq=2)
+        telemetry = await feed_weight(service, payload, count=4)
         await service._observe_local_telemetry(telemetry)
         assert await service._try_local_completion(telemetry) is True
 
@@ -521,9 +528,9 @@ def test_backend_outage_after_local_completion_keeps_gpio_low_and_event_durable(
     set_door(service, "pocket", "open")
 
     async def complete():
-        await service._observe_local_presence("P-01", True)
+        await feed_weight(service, payload)
         set_door(service, "pocket", "closed")
-        telemetry = final_telemetry(service, payload, seq=3)
+        telemetry = await feed_weight(service, payload, count=4)
         await service._observe_local_telemetry(telemetry)
         await service._try_local_completion(telemetry)
 
@@ -828,9 +835,9 @@ def test_reopened_reed_after_local_completion_never_generates_second_record(tmp_
     set_door(service, "pocket", "open")
 
     async def complete():
-        await service._observe_local_presence("P-01", True)
+        await feed_weight(service, payload)
         set_door(service, "pocket", "closed")
-        telemetry = final_telemetry(service, payload, seq=2)
+        telemetry = await feed_weight(service, payload, count=4)
         assert await service._try_local_completion(telemetry)
         return [row for row in service._direct_events if row.get("durable")]
 
@@ -858,9 +865,9 @@ def test_review_response_preserves_proven_local_completion_and_gate_low(tmp_path
     set_door(service, "pocket", "open")
 
     async def complete():
-        await service._observe_local_presence("P-01", True)
+        await feed_weight(service, payload)
         set_door(service, "pocket", "closed")
-        telemetry = final_telemetry(service, payload, seq=3)
+        telemetry = await feed_weight(service, payload, count=4)
         assert await service._try_local_completion(telemetry)
 
     asyncio.run(complete())
@@ -935,7 +942,7 @@ def test_operator_simulation_uses_pi_warning_and_postclose_rules(tmp_path):
     async def mock_send(_message):
         pass
     service.esp.send = mock_send
-    # The actual P-02 switch is stuck LOW, but a signed retrieval says it is occupied.
+    # The boot-tared P-02 reading does not imply occupancy; the signed retrieval says it is occupied.
     payload = command(device_id, "pocket", "retrieval")
     payload["assigned_slot"] = "P-02"
     payload["expected_slots"][0]["present"] = False
@@ -968,7 +975,8 @@ def test_operator_simulation_uses_pi_warning_and_postclose_rules(tmp_path):
     assert snap["esp"]["telemetry"]["slots"][1]["present"] is False
     # Finish only after actual door closure and a fresh ESP sequence.
     set_door(service, "pocket", "closed")
-    evidence, error = service._local_completion_evidence({**physical, "seq": 2})
+    telemetry = asyncio.run(feed_weight(service, payload, moved=False, count=4))
+    evidence, error = service._local_completion_evidence(telemetry)
     assert error is None and evidence["sensor_source"] == "operator_simulation"
     assert evidence["observed_slots"]["P-02"] is False
 
@@ -1000,7 +1008,8 @@ def test_operator_simulated_deposit_warns_then_recovers_without_bypassing_reed(t
     evidence, reason = service._local_completion_evidence({**service.esp.last_telemetry, "seq": 2})
     assert evidence is None and reason == "LOCAL_WORKFLOW_NOT_CLOSED"
     set_door(service, "medium", "closed")
-    evidence, reason = service._local_completion_evidence({**service.esp.last_telemetry, "seq": 2})
+    telemetry = asyncio.run(feed_weight(service, payload, moved=False, count=4))
+    evidence, reason = service._local_completion_evidence(telemetry)
     assert reason is None and evidence["observed_slots"]["M-01"] is True
     assert evidence["sensor_source"] == "operator_simulation"
     with pytest.raises(HTTPException):
@@ -1102,3 +1111,21 @@ def test_hx711_unready_door_still_requires_valid_signed_grant_and_closed_reed(tm
     assert result["status"] == "failed"
     assert result["code"] == "door_not_closed"
     assert service.gpio.outputs["pocket_solenoid"] is False
+
+
+@pytest.mark.parametrize("reported_mode", [None, "switch", "hx711"])
+def test_raw_boolean_without_weight_change_cannot_finalize(tmp_path, reported_mode):
+    service, _ = make_service(tmp_path, str(uuid4()))
+    payload = command(service.settings["device_id"], "pocket")
+    assert asyncio.run(service.execute_direct_command(payload))["status"] == "acked"
+    set_door(service, "pocket", "open")
+    frame = copy.deepcopy(service.esp.last_telemetry)
+    frame["sensor_mode"] = reported_mode
+    for seq in (2, 3):
+        frame["seq"] = seq
+        frame["slots"][0]["present"] = True
+        asyncio.run(service._observe_local_telemetry(frame))
+    assert not service._local_provisional
+    set_door(service, "pocket", "closed")
+    assert service._local_completion_evidence(frame)[0] is None
+    assert service.gpio.outputs["pocket_solenoid"] is True

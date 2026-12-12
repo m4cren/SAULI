@@ -44,6 +44,7 @@ class EspLink:
             self.error = "serial_read_failed"
             return []
         messages = self.decoder.feed(data)
+        accepted = []
         for message in messages:
             self.last_seen = time.monotonic()
             self.last_message = message
@@ -55,10 +56,22 @@ class EspLink:
                     self.telemetry_at = None
                 self.boot_id = next_boot
             if message["type"] == "telemetry":
+                if message.get("sensor_mode") != "hx711":
+                    self.last_telemetry = None
+                    self.last_telemetry_at = 0.0
+                    self.telemetry_at = None
+                    self.error = "hx711_mode_required"
+                    # Let the Pi invalidate any in-flight detector session;
+                    # the incompatible frame itself is never cached as data.
+                    accepted.append(message)
+                    continue
+                if self.error == "hx711_mode_required":
+                    self.error = None
                 self.last_telemetry = message
                 self.last_telemetry_at = self.last_seen
                 self.telemetry_at = datetime.now(UTC).isoformat()
-        return messages
+            accepted.append(message)
+        return accepted
 
     async def send(self, message: dict) -> None:
         if self.serial is None:

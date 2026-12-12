@@ -16,9 +16,9 @@ Anyone with access to the registered kiosk while all simulation flags are enable
 can use the controls. Do not use it for unattended public
 storage, genuine ownership decisions, or claims of physical inventory accuracy.
 The current SQL completion function still labels simulated completions
-`esp32_switch` in database event provenance; the Pi journal and the durable
+`operator_simulation` in database event provenance; the Pi journal and the durable
 completion proof include `operator_simulation`. Do not treat database provenance
-as evidence of real switch verification in this mode.
+as evidence of real HX711 verification in this mode.
 
 ## Activation (three opt-in switches, all disabled by default)
 

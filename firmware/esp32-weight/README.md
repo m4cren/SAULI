@@ -13,21 +13,20 @@ python3 -m platformio device monitor --port /dev/ttyACM0 --baud 115200
 
 Change the port to the one actually listed. Native USB CDC is for human debug. `Serial1` is the Pi protocol at 115200 8N1: ESP RX GPIO44 receives Pi BCM14 TX; ESP TX GPIO43 sends to Pi BCM15 RX. Share ground and use 3.3 V TTL.
 
-UART frames are newline-delimited JSON, version `v:1`, max 4096 bytes. The ESP sends `hello` and 1-second `telemetry`; it answers `ping` with `pong` and `status` with telemetry. Pi-to-ESP `command` accepts `tare`, `calibrate`, lighting guidance, and `set_door_states`. The Pi refreshes both pocket and medium reed states every three seconds. Missing, unknown, or older-than-seven-second door state turns the affected compartment LEDs off. Calibration also needs `reference_grams` from a known test weight. A duplicate ID is acknowledged without reapplying it. All sensor channels publish signed 24-bit raw readings, readiness/fault, and grams/presence only after calibration. Missing sensors report `not_ready`; a fault does not count as a removal. The last eight command IDs are retained in RAM only, so **do not replay commands after reboot**. The Pi does not currently forward remote calibration commands.
+UART frames are newline-delimited JSON, version `v:1`, max 4096 bytes. The ESP sends `hello` and 350 ms `telemetry`; it answers `ping` with `pong` and `status` with telemetry. Pi-to-ESP `command` accepts `tare`, `calibrate`, lighting guidance, and `set_door_states`. The Pi refreshes both pocket and medium reed states every three seconds. Missing, unknown, or older-than-seven-second door state turns the affected compartment LEDs off. Calibration also needs `reference_grams` from a known test weight. A duplicate ID is acknowledged without reapplying it. All sensor channels publish signed 24-bit raw readings, readiness/fault, and calibrated grams when available, otherwise bench estimates; raw occupancy is always null. Missing sensors report `not_ready`; a fault does not count as a removal. The last eight command IDs are retained in RAM only, so **do not replay commands after reboot**. The Pi does not currently forward remote calibration commands.
 
 Compartment LEDs are driven only through the SN74HC595 chain (DATA GPIO1, CLOCK GPIO2, LATCH GPIO21) and AO3400A low-side MOSFETs, with LED positive connected directly to 5 V. The fixed mapping is bits 0-7 for P-01..P-08 and bits 9-12 for M-01..M-04; bits 8 and 13-15 are always zero. A closed pocket reed masks bits 0-7, a closed medium reed masks bits 9-12, and each bank is independent. Closing or losing a reed state also discards that bank's cached modes, so reopening cannot resurrect an old command. The removed AO4407A + 2N2222 bank gates were Raspberry Pi BCM16/20 outputs, not ESP32 pins; the Pi service no longer claims them and leaves them high-impedance. No physical polarity or installed hardware behavior has been verified by repository tests.
 
-The opt-in HX711 reader waits for **all enabled channels** to signal ready before one shared 25-pulse train (24 data bits plus channel A gain 128). It keeps clock LOW between reads. If any enabled module is absent or unready, the group pauses and eventually reports `not_ready`. Inspect all raw/ready values during bench bring-up; validate load cells and shared clock before enabling a live door workflow. Do not trust item-change thresholds until each load cell has been mechanically tested and calibrated with a known weight.
+The HX711 reader waits for **all enabled channels** to signal ready before one shared 25-pulse train (24 data bits plus channel A gain 128). It keeps clock LOW between reads. If any enabled module is absent or unready, the group pauses and eventually reports `not_ready`. Inspect all raw/ready values during bench bring-up; validate load cells and shared clock before enabling a live door workflow. Do not trust item-change thresholds until each load cell has been mechanically tested and calibrated with a known weight.
 
-## HX711 transition (opt-in; switch build remains the default)
+## HX711-only firmware
 
-**Do not reflash the working switch controller simply to inspect this change.**
-The existing `esp32-s3-n16r8` build stays in switch mode. The dedicated
-`esp32-s3-n16r8-hx711` build reads the actual load cells; use the `-bench`
-variant for calibration over the **ESP USB CDC port only**, not Pi UART.
+The default build is `esp32-s3-n16r8-hx711-bench` (eight sensors).
+`esp32-s3-n16r8-hx711` is the explicit full twelve-sensor build for after repairs.
+There is no alternate item sensor firmware. Door reed switches remain on the Pi.
 
 Wiring is unchanged: all 12 HX711 `PD_SCK/CLK` share ESP GPIO47. Each HX711
-`DOUT/DT` uses its former switch input GPIO in this exact order:
+`DOUT/DT` uses its assigned HX711 input GPIO in this exact order:
 
 | Slot | ESP DT GPIO | Slot | ESP DT GPIO |
 | --- | ---: | --- | ---: |
@@ -62,7 +61,7 @@ Run `pio run -e esp32-s3-n16r8-hx711-bench -t upload --upload-port COM6`
 (or your actual port) to flash the bench firmware. Later, use
 `pio run -e esp32-s3-n16r8-hx711 -t upload --upload-port COM6` only after
 bench calibration and complete testing. An ordinary `pio run` or upload with
-no environment selection continues to use the original switch firmware.
+no environment selection uses the current eight-sensor HX711 build.
 
 All enabled sensors must be connected and ready. **Temporary installation:
 P-06, P-08, M-02 and M-04 are disabled, so the bench build enables the other 8 channels
@@ -92,8 +91,7 @@ threshold. To leave bench mode, flash the `-hx711` build (without `-bench`).
 ### Authorized-workflow change detection on the Pi
 
 The Pi uses the 12 expected boolean occupancies from its existing authenticated
-unlock grant; these are *not* derived from zero grams. Before unlocking the
-door, it takes a new baseline for every calibrated, ready HX711 channel.
+unlock grant; these are *not* derived from zero grams. After GPIO activation and before door opening, it attaches a new baseline for every calibrated, ready HX711 channel.
 Only during that workflow, positive changes in an initially empty slot
 indicate placement; negative changes in an initially occupied slot indicate
 removal. Consecutive fresh, stable telemetry readings are required. A stable reverse-direction change restores the initial state without requiring the original baseline. Existing warning, SOS lighting,
@@ -118,15 +116,12 @@ and medium thresholds within 3–10 g (including per-slot overrides).
 The read-only `/hardware-debug` display uses the same 4 g / 4 g
 category thresholds; Pi workflow checks use the configured values.
 The legacy `hx711_change_threshold_g` single threshold is ignored by the Pi;
-use the separate pocket and medium keys above. These thresholds do not
-change the existing switch mode.
+use the separate pocket and medium keys above. These settings apply to the single HX711 detector.
 Disable `sensor_simulation_enabled` for real sensor testing.
 
 `/hardware-debug` shows only the 12 compartment cards with signed grams
 relative to startup tare and simple increased/decreased weight indications.
-P-06, P-08, M-02 and M-04 are displayed as temporarily disabled based on firmware telemetry. Direction indicators are
-read-only debugging hints after two fresh changes above the display threshold,
-not occupancy evidence. Sensor calibration with a known mass is still
+P-06, P-08, M-02 and M-04 are displayed as temporarily disabled based on firmware telemetry. Direction indicators come from the same Pi movement detector as the kiosk. Sensor calibration with a known mass is still
 required before meaningful gram readings appear. The public page cannot tare
 sensors or command doors.
 
@@ -134,9 +129,7 @@ sensors or command doors.
 One HX711 supporting one leg only may produce unreliable readings for objects
 far from that leg. Sensor differences across positions and cross-compartment
 mechanical forces need physical tests. Warning response time depends on UART
-telemetry rate and required stable samples. Database records currently use the
-legacy `esp32_switch` event-source label, even with HX711 evidence; migrate
-that provenance only after verifying the physical flow and database schema.
+telemetry rate and required stable samples. New database records use HX711 provenance; historical records are retained unchanged.
 
 When mechanical tests establish different sensitivities, use
 `hx711_slot_thresholds_g` for individual overrides, for example
