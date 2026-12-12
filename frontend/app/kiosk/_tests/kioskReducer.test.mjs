@@ -169,7 +169,7 @@ test("final review retakes one side while preserving the other and the found loc
 });
 
 // Presentation reads the existing workflow, but never determines completion.
-import { describeDoor, describeWorkflow } from "../_components/workflowPresentation.ts";
+import { describeDoor, describeWorkflow, doorSide } from "../_components/workflowPresentation.ts";
 const doorObservation = {
   hardwareOnline: true, hardwareDoor: "closed", hardwarePhase: "awaiting_door_open", localPhase: "authorized",
   lastUnlock: null, unlockCommandStatus: "pending", unlockStatus: "queued", hardwareError: null, unlockError: null,
@@ -213,4 +213,9 @@ test("rejected unlocks and lost connections remain actionable", () => {
   assert.equal(describeWorkflow({ ...doorObservation, unlockCommandStatus: "failed" }), "retry");
   assert.equal(describeWorkflow({ ...doorObservation, hardwareOnline: false }), "reconnecting");
   assert.equal(describeWorkflow({ ...doorObservation, hardwarePhase: "requires_review", unlockStatus: "unavailable" }), "help");
+});
+
+test("door instructions follow the physical cabinet sides", () => {
+  for (let i = 1; i <= 4; i++) assert.equal(doorSide(`M-0${i}`), "right");
+  for (let i = 1; i <= 8; i++) assert.equal(doorSide(`P-0${i}`), "left");
 });

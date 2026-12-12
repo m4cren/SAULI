@@ -6,7 +6,7 @@ import FlowHeading from "./FlowHeading";
 import CompartmentMap from "./CompartmentMap";
 import DoorUnlockNotice from "./DoorUnlockNotice";
 import KioskIllustration, { type Illustration } from "./KioskIllustration";
-import { describeDoor, describeWorkflow } from "./workflowPresentation";
+import { describeDoor, describeWorkflow, doorSide } from "./workflowPresentation";
 
 export default function StorageGuidance({ kind, slot, section, item }: { kind: "deposit" | "retrieval"; slot: string; section: string; item?: string }) {
   const kiosk = useKiosk();
@@ -14,9 +14,10 @@ export default function StorageGuidance({ kind, slot, section, item }: { kind: "
   const step = describeWorkflow(kiosk);
   const door = describeDoor(kiosk);
   const bank = slot.startsWith("P-") ? "pocket" : "medium";
+  const side = doorSide(slot);
   const copy: Record<typeof step, { title: string; detail: string; icon: Illustration }> = {
-    preparing: { title: "Preparing your door…", detail: "Wait for the highlighted door to unlock.", icon: "wait" },
-    open: { title: `Open the ${bank} door`, detail: "Follow the highlighted side of the cabinet.", icon: "unlock" },
+    preparing: { title: `Open the ${side} door`, detail: "Open gently when the latch releases.", icon: "door" },
+    open: { title: `Open the ${side} door`, detail: `Use compartment ${slot}.`, icon: "unlock" },
     move: { title: deposit ? "Place your item here" : "Collect your item here", detail: deposit ? "Place the item fully inside the highlighted compartment." : "Lift only your item from the highlighted compartment.", icon: deposit ? "deposit" : "retrieve" },
     close: { title: "Close the door", detail: deposit ? "Your item has been detected." : "Your item has been collected.", icon: "closeDoor" },
     saving: { title: deposit ? "Saving your item…" : "Completing retrieval…", detail: "Please wait a moment. Keep the door closed.", icon: "wait" },
@@ -32,8 +33,8 @@ export default function StorageGuidance({ kind, slot, section, item }: { kind: "
     <div className="kiosk-grid kiosk-storage-grid">
       <CompartmentMap slots={kiosk.slots} assignedCode={slot} section={section} door={door} wrongCode={kiosk.state.wrongSlot} detected={step === "close" || (step === "saving" && kiosk.expectedPresent !== null && kiosk.assignedPresent === kiosk.expectedPresent)} />
       <section className="kiosk-card kiosk-instruction" data-step={step}>
-        <div className="kiosk-instruction-top"><span>{bank === "pocket" ? "Pocket" : "Medium"} door</span><strong>{slot}</strong></div>
-        <div className="kiosk-instruction-body" role="status" aria-live="polite"><KioskIllustration kind={message.icon} className="kiosk-action-art"/><h2>{message.title}</h2><p>{message.detail}</p>{!deposit && item && step === "move" && <strong className="kiosk-item-caption">{item}</strong>}</div>
+        <div className="kiosk-instruction-top"><span>{side === "left" ? "Left" : "Right"} door · {bank === "pocket" ? "Pocket" : "Medium"}</span><strong>{slot}</strong></div>
+        <div className="kiosk-instruction-body" role="status" aria-live="polite"><KioskIllustration kind={message.icon} className="kiosk-action-art"/><h2>{(step === "preparing" || step === "open") && <span className="kiosk-direction-arrow" aria-hidden="true">{side === "left" ? "←" : "→"} </span>}{message.title}</h2><p>{message.detail}</p>{!deposit && item && step === "move" && <strong className="kiosk-item-caption">{item}</strong>}</div>
         <DoorUnlockNotice />
         {kiosk.state.error && step !== "help" && <p role="alert" className="kiosk-notice">We couldn't complete that action. Please follow the instructions or ask staff for help.</p>}
         {["preparing", "open", "move", "close", "saving"].includes(step) && <ol className="kiosk-action-progress" aria-label="Storage progress">{labels.map((label, i) => <li key={label} aria-current={stage === i ? "step" : undefined} data-done={i < stage}><span>{i < stage ? "✓" : i + 1}</span>{label}</li>)}</ol>}

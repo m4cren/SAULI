@@ -9,8 +9,8 @@ export default function CompartmentMap({ slots, assignedCode, section, door, wro
 }) {
   if (assignedCode && !isSlotCode(assignedCode)) return <p role="alert" className="kiosk-card p-4 text-amber-900">Please ask staff to locate this item.</p>;
   const assignedPocket = assignedCode ? assignedCode.startsWith("P-") : section === "Pocket-size";
-  const banks = [{ pocket: true, name: "Pocket door", slots: slots.filter(s => s.size === "Pocket-size") },
-    { pocket: false, name: "Medium door", slots: slots.filter(s => s.size === "Medium-size") }];
+  const banks = [{ pocket: true, name: "Left · Pocket", slots: slots.filter(s => s.size === "Pocket-size") },
+    { pocket: false, name: "Right · Medium", slots: slots.filter(s => s.size === "Medium-size") }];
   return <section className={`kiosk-card cabinet-map ${compact ? "cabinet-map-compact" : ""}`} aria-label="Cabinet front view">
     {!compact && <div className="cabinet-heading"><strong>Find your compartment</strong><span>Front view</span></div>}
     <div className="cabinet-frame">
@@ -19,7 +19,7 @@ export default function CompartmentMap({ slots, assignedCode, section, door, wro
         const visible = active && door;
         const label = visible ? doorLabels[visible] : active ? "Selected section" : "Other door";
         return <div key={bank.name} className={`cabinet-bank ${active ? "cabinet-bank-active" : ""}`} data-door={visible ? door : undefined}>
-          <div className="cabinet-bank-heading"><KioskIllustration kind={visible && door === "unlocked" ? "unlock" : visible && door === "open" ? "door" : visible && door === "closed" ? "closeDoor" : visible && (door === "preparing" || door === "unknown") ? "wait" : "bank"}/><div><strong>{bank.name}</strong><span>{label}</span></div></div>
+          <div className="cabinet-bank-heading"><KioskIllustration kind={visible && door === "unlocked" ? "unlock" : visible && door === "open" ? "door" : visible && door === "closed" ? "closeDoor" : "bank"}/><div><strong>{bank.name}</strong><span>{label}</span></div></div>
           <div className={`cabinet-cells ${bank.pocket ? "cabinet-pockets" : ""}`}>
             {bank.slots.map(slot => {
               const selected = slot.id === assignedCode;

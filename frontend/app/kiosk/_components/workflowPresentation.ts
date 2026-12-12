@@ -53,8 +53,13 @@ export function describeWorkflow(s: Observation): WorkflowStep {
   return describeDoor(s) === "unlocked" ? "open" : "preparing";
 }
 
+/** Physical door sides, as viewed by the person standing at the kiosk. */
+export function doorSide(slot: string): "left" | "right" {
+  return slot.startsWith("M-") ? "right" : "left";
+}
+
 export const doorLabels: Record<DoorVisual, string> = {
-  unknown: "Checking door", preparing: "Preparing", unlocked: "Unlocked", open: "Door open", closed: "Door closed",
+  unknown: "Selected door", preparing: "Selected door", unlocked: "Unlocked", open: "Door open", closed: "Door closed",
 };
 
 // The availability endpoint exposes counts, not per-position statuses.
