@@ -8,9 +8,13 @@ export function hardwareWorkflowError(workflow: HardwareWorkflow): string | null
   }
   if (!workflow.finalization_error) return null;
   // Normal post-close settling is already shown by the verification screen.
-  if (workflow.finalization_error === "LOCAL_SENSOR_VERIFICATION_PENDING"
-    && workflow.phase === "awaiting_door_close"
-    && workflow.wrong_slots.length === 0) return null;
+  if (["LOCAL_SENSOR_VERIFICATION_PENDING", "SENSOR_SETTLING", "POST_CLOSE_SEQUENCE_REQUIRED",
+    "FRESH_POST_CLOSE_SENSOR_REQUIRED", "FRESH_SNAPSHOT_REQUIRED", "LOCAL_HX711_COMPLETION_REQUIRED",
+    "FINALIZATION_PENDING"].includes(workflow.finalization_error)
+    && workflow.phase !== "warning_active" && workflow.wrong_slots.length === 0
+    && (workflow.phase === "awaiting_door_close"
+      || (workflow.phase === "provisional_success" && workflow.door === "closed")
+      || (workflow.local_phase === "door_closed" && workflow.door === "closed"))) return null;
   if (workflow.finalization_error === "SYNCHRONIZATION_PENDING"
     && workflow.locally_completed) return null;
   if (workflow.finalization_error === "BACKEND_UNAVAILABLE") {

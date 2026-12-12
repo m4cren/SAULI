@@ -494,6 +494,11 @@ class HardwareService:
             raise ValueError("door_not_closed")
         if any(self.gpio.outputs[f"{name}_solenoid"] for name in ("pocket", "medium")):
             raise ValueError("hardware_not_ready")
+        if (self._local_operation or {}).get("locked_on_close") and (
+                self._local_operation or {}).get("phase") == "door_closed":
+            # A closed, de-energized door can still have verification pending.
+            # Never overwrite that operation with another physical unlock.
+            raise ValueError("door_workflow_busy")
         if self.door_workflow.phase not in {"idle", "completed", "fault"}:
             raise ValueError("door_workflow_busy")
 
@@ -809,7 +814,9 @@ class HardwareService:
                     self._changed()
         if self._weight_monitor is not None and telemetry.get("sensor_mode") == "hx711":
             self._weight_monitor.observe(telemetry, self.esp.boot_id)
-        if self._local_operation is None:
+        if self._local_operation is None or (
+                self._local_operation.get("locked_on_close")
+                and self._local_operation.get("phase") == "fault"):
             return
         readings = self._simulated_telemetry(telemetry).get("slots")
         if not isinstance(readings, list):
@@ -994,10 +1001,17 @@ class HardwareService:
             entry["command_id"] = command_id
         self.events = ([entry] + self.events)[:64]
         operation = self._local_operation
-        if operation is not None:
+        if operation is not None and not (
+                operation.get("locked_on_close") and operation.get("phase") == "fault"):
             door = operation["door"]
             if (kind in {f"{door}_door_open", "workflow_door_opened"}
                     and operation.get("phase") not in {"locally_completed", "synced"}):
+                if operation.get("locked_on_close"):
+                    # Unexpected reopening after the release is not a new
+                    # authorized open. Keep the output off and require review.
+                    self._completion_snapshot_pending = False
+                    self._abort_workflow("hardware_failure")
+                    return
                 operation["opened_at"] = operation.get("opened_at") or entry["at"]
                 operation["closed_at"] = None
                 operation["phase"] = (
@@ -1027,6 +1041,34 @@ class HardwareService:
             # retain the pre-close telemetry sequence so a later ESP reading is
             # provably newer when the backend finalizes the transaction.
             self._queue_direct_event(self._direct_event_snapshot())
+        if (kind == "workflow_door_closed" and operation is not None
+                and operation.get("phase") == "door_closed"
+                and command_id == operation["command_id"]
+                and self.door_workflow.phase == "completed"
+                and self._local_provisional and not self._local_violations):
+            # The correct movement was already confirmed while open. Lock on
+            # the debounced close edge, not after the post-close settling or
+            # database round trip. Keep the later completion proof mandatory.
+            monitor = self._hx_session
+            door_state = self.gpio.doors[operation["door"]].snapshot()
+            esp_state = self.esp.snapshot()
+            current_rows = {row.get("code"): row for row in
+                            (esp_state.get("telemetry") or {}).get("slots", [])
+                            if isinstance(row, dict)}
+            expected = {**operation["expected"],
+                        operation["assigned_slot"]: operation["target_present"]}
+            if (monitor is not None and not monitor.invalid
+                    and (not monitor.unavailable_slots or monitor.only_disabled_slots_missing())
+                    and set(expected) == PRESENCE_SLOTS
+                    and all(self._local_present.get(code) is value
+                            for code, value in expected.items()
+                            if code not in monitor.unavailable_slots)
+                    and esp_state.get("connection") == "online"
+                    and set(current_rows) == PRESENCE_SLOTS
+                    and all(monitor._healthy(current_rows[code]) for code in monitor.slots)
+                    and door_state["door"] == "closed" and door_state["raw_level"] is not None):
+                self._deactivate_workflow_solenoid(operation["door"], "confirmed_door_closed")
+                operation["locked_on_close"] = True
         self._changed()
 
     def _changed(self) -> None:
@@ -1358,10 +1400,14 @@ class HardwareService:
         while True:
             operation = self._local_operation
             if operation is not None and operation.get("phase") not in {
-                    "locally_completed", "synced"} and self.gpio.outputs.get(
-                        f"{operation.get('door')}_solenoid", False):
+                    "locally_completed", "synced", "fault"} and (
+                    self.gpio.outputs.get(f"{operation.get('door')}_solenoid", False)
+                    or (operation.get("locked_on_close") and operation.get("phase") == "door_closed")):
                 # Physical control is entirely local. Do not introduce a
-                # backend/database dependency while a gate output is active.
+                # backend/database dependency while a gate output is active
+                # or while an early-locked door is still being verified.
+                # In particular, do not race transient event upload against
+                # replacement of that queue by durable local completion.
                 await asyncio.sleep(0.1)
                 continue
             if not self._security_events and not self._direct_events:

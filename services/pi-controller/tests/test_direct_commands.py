@@ -489,9 +489,15 @@ def test_local_security_queue_survives_backend_outage(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("door,pin", [("pocket", 27), ("medium", 23)])
 @pytest.mark.parametrize("operation", ["deposit", "retrieval"])
-def test_local_post_close_verification_lowers_correct_gpio_before_backend(
-        tmp_path, door, pin, operation):
+@pytest.mark.parametrize("bench", [False, True])
+def test_correct_close_lowers_gpio_before_post_close_verification(
+        tmp_path, door, pin, operation, bench):
     service, _settings = make_service(tmp_path, str(uuid4()))
+    asyncio.run(capture_guidance(service))
+    if bench:
+        for row in service.esp.last_telemetry["slots"]:
+            if row["code"] in {"P-06", "P-08", "M-02", "M-04"}:
+                row.update(ready=False, tare_ready=False, fault="disabled", grams=None, present=None)
     payload = command(service.settings["device_id"], door, operation)
     if operation == "retrieval":
         next(row for row in service.esp.last_telemetry["slots"]
@@ -507,7 +513,11 @@ def test_local_post_close_verification_lowers_correct_gpio_before_backend(
         assert service._local_operation["phase"] == "item_verified"
         set_door(service, door, "closed")
         assert service._local_operation["phase"] == "door_closed"
-        assert service.gpio.outputs[f"{door}_solenoid"] is True
+        assert service.gpio.outputs[f"{door}_solenoid"] is False
+        assert service._last_unlock["deactivated_at"] is not None
+        assert service._local_warning_snapshot()["locally_completed"] is False
+        assert service._local_warning_snapshot()["finalization_error"] == "LOCAL_SENSOR_VERIFICATION_PENDING"
+        assert not any(row.get("durable") for row in service._direct_events)
         telemetry = await feed_weight(service, payload, count=4)
         await service._observe_local_telemetry(telemetry)
         assert await service._try_local_completion(telemetry) is True
@@ -517,7 +527,45 @@ def test_local_post_close_verification_lowers_correct_gpio_before_backend(
     assert service._local_operation["phase"] == "locally_completed"
     assert service._local_warning_snapshot()["sync_pending"] is True
     assert service._last_unlock["deactivated_at"] is not None
-    assert '"local_completion"' in service._completion_queue_file.read_text(encoding="utf-8")
+    persisted = json.loads(service._completion_queue_file.read_text(encoding="utf-8"))[0]["snapshot"]
+    completion = persisted["local_completion"]
+    assert completion["closed_at"] <= persisted["last_unlock"]["deactivated_at"] <= completion["verified_at"]
+
+
+def test_early_locked_pending_verification_does_not_upload_or_accept_new_unlock(tmp_path, monkeypatch):
+    service, _ = make_service(tmp_path, str(uuid4()))
+    asyncio.run(capture_guidance(service))
+    payload = command(service.settings["device_id"], "pocket")
+    asyncio.run(service.execute_direct_command(payload))
+    set_door(service, "pocket", "open")
+    asyncio.run(feed_weight(service, payload))
+    set_door(service, "pocket", "closed")
+    assert not service.gpio.outputs["pocket_solenoid"]
+    service.credential = "credential"
+    attempts = []
+    monkeypatch.setattr("sauli_pi.hardware_service.request_json", lambda *_: attempts.append(True))
+
+    async def exercise():
+        task = asyncio.create_task(service._direct_event_loop())
+        try:
+            await asyncio.sleep(0.15)
+            assert attempts == []
+            new = await service.execute_direct_command(command(service.settings["device_id"], "medium"))
+            assert new["status"] == "failed"
+            assert new["code"] == "door_workflow_busy"
+            assert not service.gpio.outputs["medium_solenoid"]
+            set_door(service, "pocket", "open")
+            assert service._local_operation["phase"] == "fault"
+            assert not service.gpio.outputs["pocket_solenoid"]
+            assert not service._local_warning_snapshot()["locally_completed"]
+            set_door(service, "pocket", "closed")
+            frame = await feed_weight(service, payload, count=4)
+            assert not await service._try_local_completion(frame)
+            assert service._local_operation["phase"] == "fault"
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+    asyncio.run(exercise())
 
 
 def test_backend_outage_after_local_completion_keeps_gpio_low_and_event_durable(

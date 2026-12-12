@@ -46,6 +46,15 @@ test("normal post-close verification does not display a false error or success",
   assert.equal(hardwareWorkflowError(pending), null);
   assert.equal(isFinalizedPlacement(pending), false);
   assert.equal(isFinalizedRetrieval(pending), false);
+  // The live Pi overlay can retain provisional_success after the reed closes.
+  for (const code of ["LOCAL_SENSOR_VERIFICATION_PENDING", "SENSOR_SETTLING",
+    "POST_CLOSE_SEQUENCE_REQUIRED", "FRESH_POST_CLOSE_SENSOR_REQUIRED", "LOCAL_HX711_COMPLETION_REQUIRED"]) {
+    const live = { ...pending, phase: "provisional_success", door: "closed",
+      local_phase: "door_closed", finalization_error: code };
+    assert.equal(hardwareWorkflowError(live), null);
+    assert.equal(isFinalizedPlacement(live), false);
+    assert.equal(isFinalizedRetrieval(live), false);
+  }
   assert.match(hardwareWorkflowError({ ...pending, phase: "requires_review" }), /staff/i);
   assert.match(hardwareWorkflowError({ ...pending, phase: "warning_active", wrong_slots: ["P-02"] }), /stopped/i);
   assert.match(hardwareWorkflowError({ ...pending, finalization_error: "BENCH_SENSOR_MODE_MISMATCH" }), /BENCH_SENSOR_MODE_MISMATCH/);
