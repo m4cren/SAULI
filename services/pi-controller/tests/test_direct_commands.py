@@ -120,7 +120,8 @@ async def feed_weight(service, payload, *, moved=True, count=2):
         for row in telemetry["slots"]:
             row["present"] = None  # no raw firmware occupancy
             if row["code"] == assigned and moved:
-                row["grams"] = -10.0 if initial else 10.0
+                movement = 20.0 if assigned.startswith("M-") else 10.0
+                row["grams"] = -movement if initial else movement
         service.esp.last_seen = time.monotonic()
         service.esp.last_telemetry_at = service.esp.last_seen
         service.esp.telemetry_at = datetime.now(UTC).isoformat()

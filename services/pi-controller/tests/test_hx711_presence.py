@@ -124,7 +124,7 @@ def test_m03_transient_at_unlock_cannot_become_empty_slot_removal_baseline():
         session.observe(update(initial, "M-03", 0.1, seq), "m03-idle")
     expected = {code: code == "P-03" for code in CODES}
     with pytest.raises(ValueError, match="hx711_baseline_unstable"):
-        session.attach(expected, update(initial, "M-03", 5.2, 4))
+        session.attach(expected, update(initial, "M-03", 15.2, 4))
     session.attach(expected, update(initial, "M-03", 0.1, 5))
     assert session.slots["M-03"].baseline == 0.1
     for seq, weight in enumerate((-0.2, 0.3, -0.6, 0.2, -0.3, 0.1), 6):
@@ -194,7 +194,7 @@ def test_pi_retrieval_waits_out_noisy_m03_baseline_and_keeps_debug_in_sync(tmp_p
         for entry in payload["expected_slots"]:
             entry["present"] = entry["code"] == "P-03"
         noisy = bench_frame(seq=2)
-        get(noisy, "M-03")["bench_estimated_grams"] = 5.2
+        get(noisy, "M-03")["bench_estimated_grams"] = 15.2
         service.esp.last_telemetry = noisy
         service._start_local_operation(payload, {"workflow_id": str(uuid4())})
         assert service._hx_session is None
@@ -423,19 +423,50 @@ def test_global_pocket_change_threshold_four_grams_both_directions():
     assert not session.slots["P-01"].present  # restored to baseline
 
 
-def test_global_medium_change_threshold_four_grams_both_directions():
+def test_global_medium_change_threshold_fifteen_grams_both_directions():
     initial = reading()
     expected = {c: c == "M-01" for c in CODES}
     session = HX711PresenceSession(expected, initial, boot_id="medium")
     for seq in (2, 3):
-        session.observe(update(initial, "M-01", -3.9, seq), "medium")
+        session.observe(update(initial, "M-01", -14.9, seq), "medium")
     assert session.slots["M-01"].present  # below medium tolerance
     for seq in (4, 5):
-        session.observe(update(initial, "M-01", -4.0, seq), "medium")
+        session.observe(update(initial, "M-01", -15.0, seq), "medium")
     assert not session.slots["M-01"].present
     for seq in (6, 7):
         session.observe(update(initial, "M-01", -0.2, seq), "medium")
     assert session.slots["M-01"].present  # wrong item returned
+
+
+def test_stationary_m03_diagnostic_capture_rejects_false_changes_at_fifteen_grams():
+    import json
+    from pathlib import Path
+
+    samples = json.loads((Path(__file__).parent / "fixtures" /
+                          "m03_stationary_replay.json").read_text(encoding="utf-8"))["samples"]
+    assert len(samples) == 524
+    initial = update(reading(), "M-03", samples[0]["bench_estimated_g"], samples[0]["seq"])
+
+    def replay(medium_threshold):
+        session = HX711PresenceSession(
+            {code: code == "M-03" for code in CODES}, initial,
+            boot_id="captured", medium_threshold_g=medium_threshold)
+        changes = []
+        for sample in samples[1:]:
+            state = session.slots["M-03"]
+            before = (state.present, state.unexpected_direction)
+            session.observe(update(initial, "M-03", sample["bench_estimated_g"],
+                                   sample["seq"]), "captured")
+            after = (state.present, state.unexpected_direction)
+            if after != before:
+                changes.append(sample["seq"])
+        return session, changes
+
+    _, old_changes = replay(4.0)
+    new_session, new_changes = replay(15.0)
+    assert old_changes  # The same captured readings triggered the former detector.
+    assert not new_changes
+    assert new_session.slots["M-03"].present is True
 
 
 def test_category_thresholds_apply_to_wrong_compartment_events():
@@ -447,7 +478,7 @@ def test_category_thresholds_apply_to_wrong_compartment_events():
     assert session.slots["P-02"].present  # wrong placement at pocket
     assert not session.slots["M-03"].present  # medium below threshold
     for seq in (4, 5):
-        t = update(initial, "M-03", 4.5, seq)
+        t = update(initial, "M-03", 15.5, seq)
         session.observe(t, "wrong")
     assert session.slots["M-03"].present
 
@@ -463,13 +494,22 @@ def test_hardware_threshold_configuration_defaults_and_bounds(tmp_path):
 
     settings = config(hx711_change_threshold_g=5)  # legacy key must not supersede new defaults
     assert settings["hx711_pocket_change_threshold_g"] == 4.0
-    assert settings["hx711_medium_change_threshold_g"] == 4.0
+    assert settings["hx711_medium_change_threshold_g"] == 15.0
+    detector = HX711PresenceSession({code: False for code in CODES}, reading(), boot_id="defaults")
+    assert detector.threshold_g == settings["hx711_pocket_change_threshold_g"]
+    assert detector.medium_threshold_g == settings["hx711_medium_change_threshold_g"]
+    assert detector.restore_g == settings["hx711_restore_threshold_g"]
+    assert detector.stable_samples == settings["hx711_stable_telemetry_samples"]
+    assert detector.slot_thresholds_g == settings["hx711_slot_thresholds_g"] == {}
     assert config(hx711_pocket_change_threshold_g=3.0)["hx711_pocket_change_threshold_g"] == 3.0
-    assert config(hx711_medium_change_threshold_g=10.0)["hx711_medium_change_threshold_g"] == 10.0
+    assert config(hx711_medium_change_threshold_g=15.0)["hx711_medium_change_threshold_g"] == 15.0
     with pytest.raises(ValueError):
         config(hx711_pocket_change_threshold_g=2.9)
     with pytest.raises(ValueError):
-        config(hx711_medium_change_threshold_g=10.1)
+        config(hx711_medium_change_threshold_g=15.1)
+    assert config(hx711_slot_thresholds_g={"M-03": 15.0})["hx711_slot_thresholds_g"]["M-03"] == 15.0
+    with pytest.raises(ValueError):
+        config(hx711_slot_thresholds_g={"M-03": 15.1})
     assert config(hx711_slot_thresholds_g={"M-03": 3.0})["hx711_slot_thresholds_g"]["M-03"] == 3.0
     with pytest.raises(ValueError):
         config(hx711_slot_thresholds_g={"M-03": 2.9})
@@ -568,7 +608,7 @@ def test_pi_bench_medium_weight_change_and_missing_slots_do_not_block_local_evid
         set_door(service, "medium", "open")
         for seq in (2, 3):
             t = bench_frame(seq=seq)
-            get(t, "M-01")["bench_estimated_grams"] = 5.0
+            get(t, "M-01")["bench_estimated_grams"] = 20.0
             await service._observe_local_telemetry(t)
         assert service._local_provisional
         assert service._local_present["M-01"] is True
@@ -576,7 +616,7 @@ def test_pi_bench_medium_weight_change_and_missing_slots_do_not_block_local_evid
         set_door(service, "medium", "closed")
         for seq in (4, 5, 6, 7):
             t = bench_frame(seq=seq)
-            get(t, "M-01")["bench_estimated_grams"] = 5.0
+            get(t, "M-01")["bench_estimated_grams"] = 20.0
             await service._observe_local_telemetry(t)
         evidence, error = service._local_completion_evidence(t)
         assert error is None

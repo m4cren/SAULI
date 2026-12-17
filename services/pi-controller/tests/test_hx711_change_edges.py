@@ -24,12 +24,22 @@ def test_wrong_medium_lift_then_return_detects_reverse_change_without_original_w
     session = _session({"M-01", "M-03"})
     _observe(session, "M-03", [-24.0, -24.5])
     assert session.slots["M-03"].present is False
-    # Different load distribution: item comes back but stays -13 g from
+    # Different load distribution: item comes back but stays -9 g from
     # the original baseline. This must still be a confirmed return.
-    _observe(session, "M-03", [-13.5, -13.1], first_seq=4)
+    _observe(session, "M-03", [-9.5, -9.1], first_seq=4)
     assert session.slots["M-03"].present is True
     assert session.slots["M-03"].baseline == 0.0
-    assert session.slots["M-03"].delta == -13.1
+    assert session.slots["M-03"].delta == -9.1
+
+
+def test_medium_reverse_edge_requires_two_samples_at_14_75_grams():
+    session = _session({"M-03"})
+    _observe(session, "M-03", [-25.0, -25.0])
+    assert session.slots["M-03"].present is False
+    _observe(session, "M-03", [-10.4, -10.4], first_seq=4)
+    assert session.slots["M-03"].present is False  # 14.6 g is below reverse edge.
+    _observe(session, "M-03", [-10.2, -10.2], first_seq=6)
+    assert session.slots["M-03"].present is True  # 14.8 g, stable twice.
 
 
 def test_continued_lift_adopts_stable_lower_reference_before_return():
@@ -39,7 +49,7 @@ def test_continued_lift_adopts_stable_lower_reference_before_return():
     assert session.slots["M-03"].change_reference == -25.5
     # The return has positive movement from the actual lifted position,
     # although it still sits far below the original workflow reference.
-    _observe(session, "M-03", [-16.5, -16.3], first_seq=6)
+    _observe(session, "M-03", [-10.5, -10.3], first_seq=6)
     assert session.slots["M-03"].present is True
 
 
@@ -49,12 +59,12 @@ def test_one_sample_or_subthreshold_reverse_noise_cannot_clear_warning():
     assert session.slots["M-03"].present is False
     _observe(session, "M-03", [-28, -27, -26.5], first_seq=4)
     assert session.slots["M-03"].present is False
-    # One spike beyond 4 g is insufficient, regardless of sample replay.
-    _observe(session, "M-03", [-20], first_seq=7)
+    # One spike beyond the reverse threshold is insufficient.
+    _observe(session, "M-03", [-14.5], first_seq=7)
     assert session.slots["M-03"].present is False
-    session.observe(update(reading(), "M-03", -20, 7), "edge")
+    session.observe(update(reading(), "M-03", -14.5, 7), "edge")
     assert session.slots["M-03"].present is False
-    _observe(session, "M-03", [-20.5], first_seq=8)
+    _observe(session, "M-03", [-14.3], first_seq=8)
     assert session.slots["M-03"].present is True
 
 
@@ -62,7 +72,7 @@ def test_new_edge_reference_allows_second_lift_after_return():
     session = _session({"M-03"})
     _observe(session, "M-03", [-22, -22], first_seq=2)
     assert session.slots["M-03"].present is False
-    _observe(session, "M-03", [-12, -11.5], first_seq=4)
+    _observe(session, "M-03", [-6, -5.5], first_seq=4)
     assert session.slots["M-03"].present is True
     _observe(session, "M-03", [-22, -23], first_seq=6)
     assert session.slots["M-03"].present is False
@@ -112,9 +122,9 @@ def test_pi_wrong_item_return_clears_warning_and_buzzer_after_single_return(tmp_
         assert service._local_violations == {"M-03": "wrong_removal"}
         assert service.gpio.outputs["buzzer"] is True
 
-        # Returning to -13 g instead of 0 must still clear on first return.
+        # A stable 16 g reverse movement still clears without exact baseline equality.
         for seq in (4, 5):
-            await service._observe_local_telemetry(update(t, "M-03", -13.0, seq))
+            await service._observe_local_telemetry(update(t, "M-03", -8.0, seq))
         assert service._local_violations == {}
         assert service.gpio.outputs["buzzer"] is False
         assert service._local_present["M-03"] is True

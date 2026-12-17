@@ -103,7 +103,7 @@ Hardware config keys (Pi's `/etc/sauli/hardware.json`):
 
 ```json
 "hx711_pocket_change_threshold_g": 4.0,
-"hx711_medium_change_threshold_g": 4.0,
+"hx711_medium_change_threshold_g": 15.0,
 "hx711_restore_threshold_g": 2.0,
 "hx711_stable_telemetry_samples": 2,
 "hx711_slot_thresholds_g": {}
@@ -112,7 +112,9 @@ Hardware config keys (Pi's `/etc/sauli/hardware.json`):
 These are **initial testing defaults**, not proven thresholds for the actual
 platform. Measure the worst-case light-item signal and idle noise and tune
 per installation before real use. Pocket thresholds must remain within 3–5 g
-and medium thresholds within 3–10 g (including per-slot overrides).
+and medium thresholds within 3–15 g (including per-slot overrides). The 15 g
+medium value is provisional pending physical tests with lightweight items;
+the existing reverse-edge requirement is approximately 14.75 g.
 The read-only `/hardware-debug` display uses the same 4 g / 4 g
 category thresholds; Pi workflow checks use the configured values.
 The legacy `hx711_change_threshold_g` single threshold is ignored by the Pi;

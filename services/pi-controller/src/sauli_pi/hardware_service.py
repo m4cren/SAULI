@@ -24,6 +24,8 @@ from sauli_pi.communication.esp32_serial import EspLink
 from sauli_pi.config import Config, read_credential
 from sauli_pi.hardware.controller import GPIOController
 from sauli_pi.hx711_presence import BENCH_DISABLED_SLOTS, HX711PresenceSession
+from sauli_pi.hx711_defaults import (MEDIUM_CHANGE_G, POCKET_CHANGE_G,
+                                     RESTORE_G, SLOT_THRESHOLDS_G, STABLE_SAMPLES)
 from sauli_pi.weight_diagnostics import WeightDiagnostics
 from sauli_pi.workflows.door import DoorWorkflow
 
@@ -88,9 +90,9 @@ def load_hardware(path: Path) -> dict:
         raise ValueError("Sensor simulation requires real hardware in direct transport mode")
     # HX711 is the sole hardware item detector.
     for key, default, minimum, maximum in (
-        ("hx711_pocket_change_threshold_g", 4.0, 3.0, 5.0),
-        ("hx711_medium_change_threshold_g", 4.0, 3.0, 10.0),
-        ("hx711_restore_threshold_g", 2.0, 0.1, 3.0),
+        ("hx711_pocket_change_threshold_g", POCKET_CHANGE_G, 3.0, 5.0),
+        ("hx711_medium_change_threshold_g", MEDIUM_CHANGE_G, 3.0, 15.0),
+        ("hx711_restore_threshold_g", RESTORE_G, 0.1, 3.0),
     ):
         number = value.get(key, default)
         if type(number) not in (int, float) or not minimum <= number <= maximum:
@@ -101,15 +103,15 @@ def load_hardware(path: Path) -> dict:
         value["hx711_medium_change_threshold_g"],
     ):
         raise ValueError("HX711 restore threshold must be below both change thresholds")
-    stable = value.get("hx711_stable_telemetry_samples", 2)
+    stable = value.get("hx711_stable_telemetry_samples", STABLE_SAMPLES)
     if type(stable) is not int or not 2 <= stable <= 8:
         raise ValueError("Invalid hx711_stable_telemetry_samples")
     value["hx711_stable_telemetry_samples"] = stable
-    overrides = value.get("hx711_slot_thresholds_g", {})
+    overrides = value.get("hx711_slot_thresholds_g", SLOT_THRESHOLDS_G.copy())
     if (not isinstance(overrides, dict) or any(
             code not in PRESENCE_SLOTS or type(amount) not in (float, int)
             or not (3.0 <= amount <= 5.0 if code.startswith("P-")
-                    else 3.0 <= amount <= 10.0)
+                    else 3.0 <= amount <= 15.0)
             or amount <= value["hx711_restore_threshold_g"]
             for code, amount in overrides.items())):
         raise ValueError("Invalid hx711_slot_thresholds_g")
@@ -586,11 +588,11 @@ class HardwareService:
                             expected: dict[str, bool] | None = None) -> HX711PresenceSession:
         return HX711PresenceSession(
             expected, telemetry,
-            threshold_g=float(self.settings.get("hx711_pocket_change_threshold_g", 4.0)),
-            medium_threshold_g=float(self.settings.get("hx711_medium_change_threshold_g", 4.0)),
-            restore_g=float(self.settings.get("hx711_restore_threshold_g", 2.0)),
-            stable_samples=int(self.settings.get("hx711_stable_telemetry_samples", 2)),
-            slot_thresholds_g=self.settings.get("hx711_slot_thresholds_g", {}),
+            threshold_g=float(self.settings.get("hx711_pocket_change_threshold_g", POCKET_CHANGE_G)),
+            medium_threshold_g=float(self.settings.get("hx711_medium_change_threshold_g", MEDIUM_CHANGE_G)),
+            restore_g=float(self.settings.get("hx711_restore_threshold_g", RESTORE_G)),
+            stable_samples=int(self.settings.get("hx711_stable_telemetry_samples", STABLE_SAMPLES)),
+            slot_thresholds_g=self.settings.get("hx711_slot_thresholds_g", SLOT_THRESHOLDS_G),
             boot_id=self.esp.boot_id or "",
             partial_bench=self._uses_bench_mask(telemetry))
 

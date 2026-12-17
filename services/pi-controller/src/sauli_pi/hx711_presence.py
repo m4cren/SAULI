@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
+from sauli_pi.hx711_defaults import (MEDIUM_CHANGE_G, POCKET_CHANGE_G,
+                                     RESTORE_G, SLOT_THRESHOLDS_G, STABLE_SAMPLES)
 
 # Fixed allowlist for the reduced-capacity bench firmware.
 BENCH_DISABLED_SLOTS = frozenset({"P-06", "P-08", "M-02", "M-04"})
@@ -38,15 +40,16 @@ class HX711PresenceSession:
     """Convert stable signed changes into the existing boolean presence contract."""
 
     def __init__(self, expected: dict[str, bool] | None, telemetry: dict, *,
-                 threshold_g: float = 4.0, medium_threshold_g: float = 4.0,
-                 restore_g: float = 2.0,
-                 stable_samples: int = 2, boot_id: str,
+                 threshold_g: float = POCKET_CHANGE_G,
+                 medium_threshold_g: float = MEDIUM_CHANGE_G,
+                 restore_g: float = RESTORE_G,
+                 stable_samples: int = STABLE_SAMPLES, boot_id: str,
                  slot_thresholds_g: dict[str, float] | None = None,
                  partial_bench: bool = False):
         self.boot_id = boot_id
         self.threshold_g = threshold_g
         self.medium_threshold_g = medium_threshold_g
-        self.slot_thresholds_g = slot_thresholds_g or {}
+        self.slot_thresholds_g = dict(slot_thresholds_g or SLOT_THRESHOLDS_G)
         self.restore_g = restore_g
         self.stable_samples = stable_samples
         self.last_seq: int | None = None
