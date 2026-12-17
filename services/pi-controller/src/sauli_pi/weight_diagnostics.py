@@ -97,7 +97,9 @@ class WeightDiagnostics:
         self.history.append((now, stamp, frame))
         while self.history and now - self.history[0][0] > 30:
             self.history.popleft()
-        triggered = any(unexpected for _, unexpected in confirmed)
+        # Capture expected workflow changes too: a false provisional removal
+        # can otherwise leave no before/after evidence.
+        triggered = bool(confirmed)
         if triggered and now >= self.post_until:
             self.emit("hx711_capture_start", timestamp=stamp, pre_seconds=30, post_seconds=30)
             for _, captured_at, items in list(self.history):

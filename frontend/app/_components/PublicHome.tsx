@@ -52,8 +52,8 @@ export default function PublicHome({ showSignIn }: { showSignIn: boolean }) {
     <BottomNavigation />
     {open && showSignIn && <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#082c33]/55 p-4" onMouseDown={(event) => { if (event.target === event.currentTarget) setOpen(false); }}>
       <section role="dialog" aria-modal="true" aria-labelledby="signin-title" aria-describedby="signin-description" className="w-full max-w-sm rounded-2xl bg-white p-6 shadow-2xl">
-        <div className="flex items-start justify-between gap-3"><BrandMark /><button ref={closeButton} type="button" aria-label="Close sign-in dialog" onClick={() => setOpen(false)} className="flex size-11 items-center justify-center rounded-lg text-2xl text-[#35545d] focus-visible:outline-2 focus-visible:outline-[#0b474f]">×</button></div>
-        <h2 id="signin-title" className="mt-4 text-2xl font-bold text-[#092b35]">Sign in to SAULI</h2>
+        <div className="flex justify-end"><button ref={closeButton} type="button" aria-label="Close sign-in dialog" onClick={() => setOpen(false)} className="flex size-11 items-center justify-center rounded-lg text-2xl text-[#35545d] focus-visible:outline-2 focus-visible:outline-[#0b474f]">×</button></div>
+        <h2 id="signin-title" className="mt-2 text-2xl font-bold text-[#092b35]">Sign in to SAULI</h2>
         <p id="signin-description" className="mt-2 text-sm leading-relaxed text-[#35545d]">Sign in to search, report, and retrieve your lost item.</p>
         <Link ref={signInLink} href="/auth/login" className="client-primary-button mt-6 flex w-full">Sign in</Link>
       </section>

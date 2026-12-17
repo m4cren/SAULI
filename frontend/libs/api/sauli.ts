@@ -101,6 +101,8 @@ export function setCaptureLight(enabled: boolean) {
   });
 }
 export interface RetrievalLog { id: string; retrieval_session_id: string; retriever: string; item_summary: string; slot_code: string; retrieved_at: string; completion_source: string }
+export interface PublicRetrievalRecord { id: string; item_label: "Retrieved item"; retrieved_at: string }
+export interface PublicRetrievalHistory { items: PublicRetrievalRecord[]; has_more: boolean }
 
 async function api<T>(path: string, init?: RequestInit, origin = baseUrl): Promise<T> {
   let response: Response;
@@ -218,6 +220,12 @@ export async function getRetrievalSession(id: string) {
 }
 export async function getClaimantRetrievalHistory() {
   return api<RetrievalLog[]>("/api/retrieval-sessions/history", { headers: await authHeaders() });
+}
+export function getPublicRetrievalHistory(offset = 0, limit = 20, filter?: { month?: string; searchDate?: string }) {
+  const params = new URLSearchParams({ offset: String(offset), limit: String(limit) });
+  if (filter?.month) params.set("month", filter.month);
+  if (filter?.searchDate) params.set("search_date", filter.searchDate);
+  return api<PublicRetrievalHistory>(`/api/retrieval-sessions/public/history?${params}`);
 }
 export async function replaceRetrievalSession(id: string) {
   return api<IssuedRetrieval>(`/api/retrieval-sessions/${encodeURIComponent(id)}/replace`, { method: "POST", headers: await authHeaders() });

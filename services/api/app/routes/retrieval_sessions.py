@@ -1,10 +1,11 @@
 """Claimant QR lifecycle, kiosk simulation, and administrator retrieval logs."""
 
 import logging
+from datetime import date, datetime, time, timedelta, timezone
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Header, Request
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 
 from app.auth.dependencies import get_admin_user, get_current_user
 from app.auth.kiosk import get_kiosk_session
@@ -14,6 +15,7 @@ from app.schemas.retrieval_sessions import (
     CreateRetrievalRequest,
     IssuedRetrievalResponse,
     RetrievalLogResponse,
+    PublicRetrievalHistory,
     RetrievalStatusResponse,
     SimulatedRetrievalResponse,
     ValidatedRetrievalResponse,
@@ -99,6 +101,29 @@ async def claimant_history(
     request: Request, user: Annotated[UserResponse, Depends(get_current_user)]
 ):
     return await request.app.state.items.claimant_retrieval_logs(UUID(user.id))
+
+
+@router.get("/public/history", response_model=PublicRetrievalHistory)
+async def public_history(request: Request, offset: int = Query(0, ge=0),
+                         limit: int = Query(20, ge=1, le=50),
+                         month: str | None = Query(None, pattern=r"^\d{4}-(0[1-9]|1[0-2])$"),
+                         search_date: date | None = Query(None)):
+    manila = timezone(timedelta(hours=8))
+    start_at = end_at = None
+    try:
+        if search_date is not None:
+            start = datetime.combine(search_date, time.min, tzinfo=manila)
+            end = start + timedelta(days=1)
+            start_at, end_at = start.isoformat(), end.isoformat()
+        elif month is not None:
+            year, number = map(int, month.split("-"))
+            start = datetime(year, number, 1, tzinfo=manila)
+            end = datetime(year + (number == 12), number % 12 + 1, 1, tzinfo=manila)
+            start_at, end_at = start.isoformat(), end.isoformat()
+    except (ValueError, OverflowError) as exc:
+        raise HTTPException(status_code=422, detail="Invalid history date") from exc
+    return await request.app.state.items.public_retrieval_history(
+        offset, limit, start_at=start_at, end_at=end_at)
 
 
 @router.get("/{session_id}", response_model=RetrievalStatusResponse)

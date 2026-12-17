@@ -86,3 +86,14 @@ class RetrievalLogResponse(RetrievalModel):
     slot_code: str
     retrieved_at: AwareDatetime
     completion_source: str
+
+
+class PublicRetrievalRecord(RetrievalModel):
+    id: UUID
+    item_label: Literal["Retrieved item"] = "Retrieved item"
+    retrieved_at: AwareDatetime
+
+
+class PublicRetrievalHistory(RetrievalModel):
+    items: list[PublicRetrievalRecord]
+    has_more: bool

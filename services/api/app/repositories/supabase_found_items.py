@@ -525,3 +525,26 @@ class SupabaseFoundItemRepository:
 
     async def claimant_retrieval_logs(self, user_id: UUID) -> list[dict]:
         return await self.retrieval_logs(user_id)
+
+    async def public_retrieval_history(self, offset: int, limit: int, *,
+                                       start_at: str | None = None,
+                                       end_at: str | None = None) -> dict:
+        """Fetch only public columns; never reuse full private/admin log rows."""
+        try:
+            client = self.require()
+            def fetch():
+                query = client.table("retrieval_logs").select("id,retrieved_at")
+                if start_at is not None:
+                    query = query.gte("retrieved_at", start_at)
+                if end_at is not None:
+                    query = query.lt("retrieved_at", end_at)
+                response = (query.order("retrieved_at", desc=True).order("id", desc=True)
+                            .range(offset, offset + limit).execute())
+                rows = response.data or []
+                return {"items": [{"id": row["id"], "retrieved_at": row["retrieved_at"],
+                                   "item_label": "Retrieved item"} for row in rows[:limit]],
+                        "has_more": len(rows) > limit}
+            return await run_in_threadpool(fetch)
+        except Exception as exc:
+            log.exception("Public retrieval history lookup failed")
+            raise ServiceError("RETRIEVAL_UNAVAILABLE", "Retrieval history is unavailable. Please try again.", 503) from exc

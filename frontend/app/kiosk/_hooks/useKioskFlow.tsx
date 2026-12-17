@@ -9,6 +9,7 @@ import type { ImageKind } from "../_types/kiosk";
 import { initialKioskState, kioskReducer } from "./kioskReducer";
 import { hardwareWorkflowError, isFinalizedPlacement, isFinalizedRetrieval, isResolvedWarning, resolveUnlockStatus, type KioskUnlockStatus } from "./kioskUnlockStatus";
 import { createCaptureLightQueue } from "./captureLightQueue";
+import { homeCapacity as classifyHomeCapacity } from "./homeCapacity";
 
 const allowedImageTypes = new Set(["image/png", "image/jpeg", "image/webp"]);
 const queueLight = createCaptureLightQueue(setCaptureLight);
@@ -48,6 +49,7 @@ function useKioskFlow() {
   const slots: readonly Compartment[] = [...pocketCodes.map((id) => ({ id: id as Compartment["id"], size: "Pocket-size" as const, occupied: false })),
     ...mediumCodes.map((id) => ({ id: id as Compartment["id"], size: "Medium-size" as const, occupied: false }))];
   const availableCount = state.storageSize ? availability[state.storageSize]?.available ?? null : null;
+  const homeCapacity = classifyHomeCapacity(availability, availabilityError);
   const captureActive = state.screen.mode === "found" &&
     (state.screen.step === "captureFront" || state.screen.step === "captureBack") &&
     !state.modal && !lightFault;
@@ -84,6 +86,25 @@ function useKioskFlow() {
     window.addEventListener("pagehide", stopLight);
     return () => window.removeEventListener("pagehide", stopLight);
   }, []);
+
+  useEffect(() => {
+    if (state.screen.mode !== "home") return;
+    let active = true;
+    let polling = false;
+    async function refreshHomeCapacity() {
+      if (polling) return;
+      polling = true;
+      try {
+        const [pocket, medium] = await Promise.all([getSlotAvailability("pocket"), getSlotAvailability("medium")]);
+        if (active) { setAvailability({ pocket, medium }); setAvailabilityError(false); }
+      } catch {
+        if (active) { setAvailability({}); setAvailabilityError(true); }
+      } finally { polling = false; }
+    }
+    void refreshHomeCapacity();
+    const interval = window.setInterval(() => void refreshHomeCapacity(), 5000);
+    return () => { active = false; window.clearInterval(interval); };
+  }, [state.screen.mode]);
 
   useEffect(() => {
     if (state.screen.mode !== "found" || state.screen.step !== "summary") return;
@@ -391,10 +412,10 @@ function useKioskFlow() {
   }
 
   return {
-    state, slots, availableCount, availability, availabilityError, hardwareOnline, hardwarePhase, hardwareDoor, hardwareError, unlockError, assignedPresent, assignedMovementStatus, expectedPresent, localPhase, locallyCompleted, syncPending, lastUnlock, unlockCommandStatus, unlockStatus, busy, analysis,
+    state, slots, availableCount, availability, availabilityError, homeCapacity, hardwareOnline, hardwarePhase, hardwareDoor, hardwareError, unlockError, assignedPresent, assignedMovementStatus, expectedPresent, localPhase, locallyCompleted, syncPending, lastUnlock, unlockCommandStatus, unlockStatus, busy, analysis,
     setCaptureLightFault: setLightFault,
     selectFile, reset, retakePhotos, retakeSide, identify, confirmFound, saveReview, validateQr, validatePayload, tryAnotherQr, retryUnlock,
-    startFound: () => dispatch({ type: "START_FOUND" }),
+    startFound: () => { if (homeCapacity === "available") dispatch({ type: "START_FOUND" }); },
     startRetrieve: () => dispatch({ type: "START_RETRIEVE" }),
     acceptSide: (side: "front" | "back") => dispatch({ type: "SIDE_ACCEPTED", side }),
     setLocation: (value: string) => dispatch({ type: "LOCATION_CHANGED", value }),

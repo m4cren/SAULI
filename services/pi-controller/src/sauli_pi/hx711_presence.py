@@ -151,7 +151,11 @@ class HX711PresenceSession:
             state.present = expected[code]
             state.baseline = references[code]
             state.change_reference = references[code]
-            state.empty_reference = references[code] if not expected[code] else None
+            # A verified empty level observed before placement survives a
+            # later occupied retrieval session on this same live monitor.
+            # Boot-tared zero alone never creates an empty reference.
+            state.empty_reference = (references[code] if not expected[code]
+                                     else state.empty_reference)
             state.last_reading = float(self._reading(rows[code]))
             state.candidate = None
             state.samples = 0

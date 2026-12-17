@@ -13,10 +13,6 @@ function MapPinIcon() {
   return <svg aria-hidden="true" width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M20 10c0 5-8 11-8 11S4 15 4 10a8 8 0 1 1 16 0Z" /><circle cx="12" cy="10" r="2.5" /></svg>;
 }
 
-function TagIcon() {
-  return <svg aria-hidden="true" width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M3 4h9l9 9-8 8-10-10V4Z" /><circle cx="8" cy="8" r="1" /></svg>;
-}
-
 export default function ItemMatchDetails({ itemId }: { itemId: string }) {
   const { state, rejectCandidate, confirmCandidate } = useClaimant();
   const [imageFailed, setImageFailed] = useState(false);
@@ -91,20 +87,7 @@ export default function ItemMatchDetails({ itemId }: { itemId: string }) {
             <dt className="shrink-0 text-[#59647b]">Date found</dt>
             <dd className="ml-auto min-w-0 break-words text-right font-semibold">{formatDateTime(item.foundAt)}</dd>
           </div>
-          <div className="flex min-w-0 items-start gap-3 py-4">
-            <span className="mt-0.5 shrink-0 text-[#344b65]"><TagIcon /></span>
-            <dt className="shrink-0 text-[#59647b]">Item ID</dt>
-            <dd className="ml-auto min-w-0 break-all text-right font-semibold">{item.itemId}</dd>
-          </div>
         </dl>
-
-        <aside className="client-info-card flex items-start gap-3 p-4">
-          <span aria-hidden="true" className="flex size-10 shrink-0 items-center justify-center rounded-full bg-[#d6f5f1] text-[#086775]"><Icon name="info" size={24} /></span>
-          <div>
-            <h2 className="font-bold text-[#111a32]">Location protected</h2>
-            <p className="mt-1 text-sm leading-snug text-[#59647b]">The exact compartment stays hidden until you confirm this item is yours. A match does not automatically prove ownership.</p>
-          </div>
-        </aside>
 
         {(item.explanation || item.matchedAttributes?.length || item.differences?.length) && (
           <details className="client-card px-4 py-3 text-sm text-[#334257]">

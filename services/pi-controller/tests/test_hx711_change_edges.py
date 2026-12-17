@@ -117,13 +117,13 @@ def test_pi_wrong_item_return_clears_warning_and_buzzer_after_single_return(tmp_
         service.door_workflow.unlock_activated()
         set_door(service, "medium", "open")
 
-        for seq in (2, 3):
+        for seq in (2, 3, 4, 5):
             await service._observe_local_telemetry(update(t, "M-03", -24.0, seq))
         assert service._local_violations == {"M-03": "wrong_removal"}
         assert service.gpio.outputs["buzzer"] is True
 
         # A stable 16 g reverse movement still clears without exact baseline equality.
-        for seq in (4, 5):
+        for seq in (6, 7):
             await service._observe_local_telemetry(update(t, "M-03", -8.0, seq))
         assert service._local_violations == {}
         assert service.gpio.outputs["buzzer"] is False

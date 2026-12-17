@@ -6,6 +6,16 @@ import { initialClaimantState, claimantReducer } from "../libs/claimant/claimant
 import { isAllowedKioskAction } from "../libs/api/kiosk-actions.ts";
 import { hardwareWorkflowError, isFinalizedPlacement, isFinalizedRetrieval, isResolvedWarning, resolveUnlockStatus, showProvisionalConfirmation } from "../app/kiosk/_hooks/kioskUnlockStatus.ts";
 import { createCaptureLightQueue } from "../app/kiosk/_hooks/captureLightQueue.ts";
+import { homeCapacity } from "../app/kiosk/_hooks/homeCapacity.ts";
+
+test("home deposit availability distinguishes full, recovery, and connection failure", () => {
+  const pocket = { can_assign: false, available: 0 };
+  const medium = { can_assign: false, available: 0 };
+  assert.equal(homeCapacity({}, false), "checking");
+  assert.equal(homeCapacity({ pocket, medium }, false), "full");
+  assert.equal(homeCapacity({ pocket, medium: { can_assign: true, available: 1 } }, false), "available");
+  assert.equal(homeCapacity({ pocket, medium }, true), "unavailable");
+});
 
 test("kiosk waits for a completed backend placement before showing success", () => {
   const workflow = { placement_status: "reserved", phase: "provisional_success", wrong_slots: [] };

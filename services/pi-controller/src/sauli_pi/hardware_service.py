@@ -1036,6 +1036,11 @@ class HardwareService:
                 operation["phase"] = (
                     "item_verified" if self._local_provisional
                     and not self._local_violations else "door_open")
+                if self._hx_session is not None:
+                    # Ignore the first fresh frames after the reed edge so a
+                    # door-opening jolt cannot start a removal candidate.
+                    # The detector retains its resting and empty references.
+                    self._hx_session.ignore_frames(2)
                 self._completion_snapshot_pending = False
                 self._awaiting_backend_finalization = False
                 self._finalization_error = None

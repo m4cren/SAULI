@@ -24,7 +24,7 @@ export async function proxy(request: NextRequest) {
 
   const { data } = await supabase.auth.getUser();
   const pathname = request.nextUrl.pathname;
-  const claimantPage = /^(\/search|\/missing|\/retrieval|\/history)(\/|$)/.test(pathname);
+  const claimantPage = /^(\/search|\/missing|\/retrieval)(\/|$)/.test(pathname);
   const claimant = isClaimant(data.user);
 
   function redirectWithAuthCookies(url: URL) {

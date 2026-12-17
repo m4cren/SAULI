@@ -38,7 +38,7 @@ export default function SearchProcessingPage() {
     <ClientHero title="Searching SAULI" subtitle="We’re checking available items for a possible match." backHref="/search/filters" backLabel="Edit details" />
     <main className="client-content client-overlap pb-10">
       <section className="client-card flex flex-col items-center gap-5 p-6 text-center" aria-live="polite">
-        {state.searchStatus === "searching" ? <>
+        {state.searchStatus === "searching" || state.searchStatus === "results" || state.searchStatus === "empty" ? <>
           <span className="client-processing-icon"><KioskIllustration kind="wait" className="size-20" /></span>
           <h1 className="text-xl font-bold text-[#0b474f]">{messages[messageIndex]}</h1>
           <p className="text-sm text-[#526570]">Keep this page open while SAULI checks the results.</p>
@@ -51,7 +51,7 @@ export default function SearchProcessingPage() {
         </> : state.searchStatus === "idle" ? <>
           <p className="text-sm text-[#526570]">Start a search to see possible matches.</p>
           <Link href="/search/filters" className="client-primary-button w-full">Enter search details</Link>
-        </> : <p role="status" className="text-sm text-[#526570]">Opening results…</p>}
+        </> : null}
       </section>
     </main>
   </>;

@@ -109,7 +109,7 @@ def set_door(service, door: str, state: str) -> None:
     service.record_door_changes()
 
 
-async def feed_weight(service, payload, *, moved=True, count=2):
+async def feed_weight(service, payload, *, moved=True, count=4):
     """Feed distinct HX711 measurements through the actual Pi detector."""
     assigned = payload["assigned_slot"]
     initial = next(row["present"] for row in payload["expected_slots"]

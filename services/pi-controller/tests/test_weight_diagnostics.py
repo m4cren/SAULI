@@ -65,3 +65,26 @@ def test_off_mode_keeps_no_history_or_events():
     diagnostics = WeightDiagnostics(lambda event, **fields: events.append(event))
     diagnostics.observe(bench_frame(seq=2), detector, {})
     assert not diagnostics.history and not events
+
+
+def test_expected_workflow_change_also_captures_before_and_after():
+    events = []
+    now = [0.0]
+    diagnostics = WeightDiagnostics(lambda event, **fields: events.append({"event": event, **fields}),
+                                    "events", clock=lambda: now[0])
+    frame = bench_frame()
+    detector = HX711PresenceSession({code: False for code in CODES}, frame,
+                                    boot_id="boot", partial_bench=True)
+    operation = {"assigned_slot": "P-07", "phase": "door_open"}
+    for seq, grams in ((2, 0.0), (3, 12.0), (4, 12.0), (5, 12.0)):
+        now[0] += 1
+        frame = bench_frame(seq=seq)
+        get(frame, "P-07")["bench_estimated_grams"] = grams
+        before = {code: {"reference": state.change_reference, "candidate": state.candidate}
+                  for code, state in detector.slots.items()}
+        detector.observe(frame, "boot")
+        diagnostics.observe(frame, detector, before, operation=operation)
+    assert any(e["event"] == "hx711_weight_decision" and e.get("slot") == "P-07"
+               and e.get("classification") == "expected_workflow_change" for e in events)
+    assert any(e["event"] == "hx711_capture_sample" and e["period"] == "before" for e in events)
+    assert any(e["event"] == "hx711_capture_sample" and e["period"] == "after" for e in events)

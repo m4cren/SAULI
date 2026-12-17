@@ -2,7 +2,6 @@
 
 import BrandFrame from "@/app/components/BrandFrame";
 import GoogleLoginButton from "./GoogleLoginButton";
-import { useAuth } from "@/hooks/useAuth";
 
 export default function LoginPage({
   next,
@@ -11,7 +10,6 @@ export default function LoginPage({
   next: string;
   message?: string;
 }) {
-  const { isLoading, signInWithLegacyFacebook } = useAuth();
   return (
     <main className="client-login-shell mx-auto flex min-h-dvh w-full max-w-[428px] flex-col overflow-x-clip bg-white shadow-[0_0_35px_rgba(0,0,0,0.08)]">
       <section className="client-hero client-login-hero" aria-label="SAULI">
@@ -26,7 +24,6 @@ export default function LoginPage({
           <p className="mt-2 text-[16px] leading-[1.45] text-[#5b6f7d]">Sign in to search, report, and securely retrieve your item.</p>
           {message && <p role="alert" className="mt-5 rounded-xl bg-amber-50 p-3 text-left text-sm text-amber-900">{message}</p>}
           <div className="mt-7"><GoogleLoginButton next={next} /></div>
-          <button type="button" disabled={isLoading} onClick={() => void signInWithLegacyFacebook(next)} className="mt-4 min-h-11 text-sm text-[#0b5f70] underline underline-offset-4 disabled:opacity-60">Use an existing Facebook account</button>
         </section>
         <p className="mt-auto pt-10 text-center text-[12px] leading-[1.5] text-[#667685]">By continuing, you agree to SAULI&apos;s Terms and Privacy Policy.</p>
       </div>

@@ -323,25 +323,25 @@ def test_pi_direct_workflow_hx711_wrong_compartment_buzzer_and_completion(tmp_pa
         assert service._local_operation["assigned_slot"] == "P-01"
         assert service._hx_session is not None
         assert service._local_present["P-01"] is True
-        for seq in (2, 3):
+        for seq in (2, 3, 4, 5):
             t = update(t, "P-01", -120, seq)
             await service._observe_local_telemetry(t)
         assert service._local_provisional
         assert service._local_present["P-01"] is False
         # Simulate unauthorized placement in an EMPTY alternative slot.
-        for seq in (4, 5):
+        for seq in (6, 7):
             t = update(t, "P-03", 40, seq)
             await service._observe_local_telemetry(t)
         assert service._local_violations["P-03"] == "wrong_placement"
         assert service.gpio.outputs["buzzer"] is True
         # Return the unauthorized item; warning must clear.
-        for seq in (6, 7):
+        for seq in (8, 9):
             t = update(t, "P-03", 0, seq)
             await service._observe_local_telemetry(t)
         assert "P-03" not in service._local_violations
         assert service.gpio.outputs["buzzer"] is False
         set_door(service, "pocket", "closed")
-        for seq in (8, 9, 10, 11):
+        for seq in (10, 11, 12, 13):
             final = update(t, "P-01", -120, seq)
             await service._observe_local_telemetry(final)
         evidence, error = service._local_completion_evidence(final)
@@ -467,6 +467,78 @@ def test_stationary_m03_diagnostic_capture_rejects_false_changes_at_fifteen_gram
     assert old_changes  # The same captured readings triggered the former detector.
     assert not new_changes
     assert new_session.slots["M-03"].present is True
+
+
+def test_p07_retrieval_retains_verified_empty_reference_and_rejects_pressure_release():
+    initial = update(reading(), "P-07", 2.316, 1)
+    empty = {code: False for code in CODES}
+    session = HX711PresenceSession(empty, initial, boot_id="p07")
+    for seq in (2, 3):
+        session.observe(update(initial, "P-07", 14.454, seq), "p07")
+    assert session.slots["P-07"].present is True
+    assert session.slots["P-07"].empty_reference == 2.316
+    session.detach()
+    occupied = {**empty, "P-07": True}
+    session.attach(occupied, update(initial, "P-07", 14.454, 4))
+    assert session.slots["P-07"].empty_reference == 2.316
+    session.ignore_frames(2)  # Fresh telemetry after the pocket door opens.
+    for seq in (5, 6):
+        session.observe(update(initial, "P-07", 14.454, seq), "p07")
+    for seq in (7, 8):
+        session.observe(update(initial, "P-07", 10.074, seq), "p07")
+    assert session.slots["P-07"].present is True
+    for seq in (9, 10):
+        session.observe(update(initial, "P-07", 2.156, seq), "p07")
+    assert session.slots["P-07"].present is False
+
+
+def test_p07_dip_keeps_retrieval_guidance_blinking_until_real_lift(tmp_path):
+    import asyncio
+    from uuid import uuid4
+    from test_direct_commands import make_service, command, set_door
+
+    async def run():
+        service, settings = make_service(tmp_path, str(uuid4()))
+        async def noop(_message):
+            return None
+        service.esp.send = noop
+        service.esp.boot_id = "p07"
+        initial = update(reading(), "P-07", 2.316, 1)
+        monitor = HX711PresenceSession({code: False for code in CODES}, initial, boot_id="p07")
+        for seq in (2, 3):
+            monitor.observe(update(initial, "P-07", 14.454, seq), "p07")
+        monitor.detach()
+        service._weight_monitor = monitor
+        service.esp.last_telemetry = update(initial, "P-07", 14.454, 4)
+        payload = command(settings["device_id"], "pocket", "retrieval")
+        payload["assigned_slot"] = "P-07"
+        for row in payload["expected_slots"]:
+            row["present"] = row["code"] == "P-07"
+        service._start_local_operation(payload, {"workflow_id": str(uuid4())})
+        service.door_workflow.start(payload["id"], "pocket", "closed")
+        service.door_workflow.pulsing()
+        service.door_workflow.unlock_activated()
+        set_door(service, "pocket", "open")
+        assert service._hx_session._ignore_frames == 2
+        await service._refresh_guidance(force=True)
+        assert service._last_guidance["P-07"] == "NORMAL_BLINK"
+        # Even a full empty-looking jolt during the door edge is ignored.
+        for seq in (5, 6):
+            await service._observe_local_telemetry(update(initial, "P-07", 2.156, seq))
+        assert service._local_present["P-07"] is True
+        for seq in (7, 8):
+            await service._observe_local_telemetry(update(initial, "P-07", 10.074, seq))
+        assert service._local_present["P-07"] is True
+        assert service._local_operation["phase"] == "door_open"
+        assert not service._local_provisional
+        assert service._last_guidance["P-07"] == "NORMAL_BLINK"
+        for seq in (9, 10):
+            await service._observe_local_telemetry(update(initial, "P-07", 2.156, seq))
+        assert service._local_present["P-07"] is False
+        assert service._local_operation["phase"] == "item_verified"
+        assert service._last_guidance["P-07"] == "OFF"
+
+    asyncio.run(run())
 
 
 def test_category_thresholds_apply_to_wrong_compartment_events():
@@ -610,11 +682,16 @@ def test_pi_bench_medium_weight_change_and_missing_slots_do_not_block_local_evid
             t = bench_frame(seq=seq)
             get(t, "M-01")["bench_estimated_grams"] = 20.0
             await service._observe_local_telemetry(t)
+        assert not service._local_provisional
+        for seq in (4, 5):
+            t = bench_frame(seq=seq)
+            get(t, "M-01")["bench_estimated_grams"] = 20.0
+            await service._observe_local_telemetry(t)
         assert service._local_provisional
         assert service._local_present["M-01"] is True
         assert not service._local_violations
         set_door(service, "medium", "closed")
-        for seq in (4, 5, 6, 7):
+        for seq in (6, 7, 8, 9):
             t = bench_frame(seq=seq)
             get(t, "M-01")["bench_estimated_grams"] = 20.0
             await service._observe_local_telemetry(t)
@@ -655,7 +732,7 @@ def test_ready_unrelated_sensors_do_not_block_completion(tmp_path, operation, ta
         service.door_workflow.pulsing()
         service.door_workflow.unlock_activated()
         set_door(service, "pocket", "open")
-        for seq in (2, 3):
+        for seq in (2, 3, 4, 5):
             frame = copy.deepcopy(initial)
             frame["seq"] = seq
             get(frame, "P-01")["bench_estimated_grams"] = target_grams
@@ -668,7 +745,7 @@ def test_ready_unrelated_sensors_do_not_block_completion(tmp_path, operation, ta
         assert get({"slots": rows}, "P-01")["movement_status"] == (
             "increased" if operation == "deposit" else "decreased")
         set_door(service, "pocket", "closed")
-        for seq in (4, 5, 6, 7):
+        for seq in (6, 7, 8, 9):
             frame["seq"] = seq
             await service._observe_local_telemetry(frame)
         evidence, error = service._local_completion_evidence(frame)
@@ -699,14 +776,14 @@ def test_wrong_item_removal_and_restoration_drive_warning_from_confirmed_edges(t
         service.door_workflow.pulsing()
         service.door_workflow.unlock_activated()
         set_door(service, "pocket", "open")
-        for seq in (2, 3):
+        for seq in (2, 3, 4, 5):
             frame = bench_frame(seq=seq)
             get(frame, "P-02")["bench_estimated_grams"] = -5.0
             await service._observe_local_telemetry(frame)
         assert service._local_violations == {"P-02": "wrong_removal"}
         assert get(service._simulated_telemetry(copy.deepcopy(frame)), "P-02")[
             "movement_status"] == "decreased"
-        for seq in (4, 5):
+        for seq in (6, 7):
             frame = bench_frame(seq=seq)
             await service._observe_local_telemetry(frame)
         assert not service._local_violations

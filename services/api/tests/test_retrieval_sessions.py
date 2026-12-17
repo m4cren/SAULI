@@ -1,7 +1,7 @@
 """Retrieval API and migration security contracts without a live Supabase project."""
 
 import asyncio
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from uuid import UUID, uuid4
@@ -32,6 +32,58 @@ RESOLVED_REPORT_MIGRATION = (
     / "supabase/migrations/202610140001_sauli_resolve_retrieved_reports.sql"
 )
 TEST_UNIT_ID = uuid4()
+
+
+def test_public_history_repository_selects_only_safe_columns():
+    class Query:
+        selected = None
+        requested_range = None
+        bounds = []
+
+        def table(self, name):
+            assert name == "retrieval_logs"
+            return self
+
+        def select(self, columns):
+            self.selected = columns
+            return self
+
+        def order(self, column, desc=False):
+            assert column in {"retrieved_at", "id"} and desc
+            return self
+
+        def gte(self, column, value):
+            self.bounds.append(("gte", column, value))
+            return self
+
+        def lt(self, column, value):
+            self.bounds.append(("lt", column, value))
+            return self
+
+        def range(self, start, end):
+            self.requested_range = (start, end)
+            return self
+
+        def execute(self):
+            return SimpleNamespace(data=[
+                {"id": str(uuid4()), "retrieved_at": datetime.now(UTC).isoformat()}
+                for _ in range(3)
+            ])
+
+    query = Query()
+    repo = object.__new__(SupabaseFoundItemRepository)
+    repo.require = lambda: query
+    result = asyncio.run(repo.public_retrieval_history(
+        20, 2, start_at="2026-12-01T00:00:00+08:00",
+        end_at="2027-01-01T00:00:00+08:00"))
+    assert query.selected == "id,retrieved_at"
+    assert query.requested_range == (20, 22)
+    assert query.bounds == [
+        ("gte", "retrieved_at", "2026-12-01T00:00:00+08:00"),
+        ("lt", "retrieved_at", "2027-01-01T00:00:00+08:00"),
+    ]
+    assert len(result["items"]) == 2 and result["has_more"] is True
+    assert all(set(row) == {"id", "retrieved_at", "item_label"} for row in result["items"])
 
 
 def create_app(settings):
@@ -220,6 +272,17 @@ class RetrievalRepo:
             for row in await self.retrieval_logs()
             if self.sessions[row["retrieval_session_id"]]["user_id"] == str(user_id)
         ]
+
+    async def public_retrieval_history(self, offset, limit, *, start_at=None, end_at=None):
+        rows = await self.retrieval_logs()
+        if start_at is not None:
+            rows = [row for row in rows if datetime.fromisoformat(row["retrieved_at"]) >= datetime.fromisoformat(start_at)]
+        if end_at is not None:
+            rows = [row for row in rows if datetime.fromisoformat(row["retrieved_at"]) < datetime.fromisoformat(end_at)]
+        page = rows[offset:offset + limit + 1]
+        return {"items": [{"id": row["id"], "retrieved_at": row["retrieved_at"],
+                           "item_label": "Retrieved item"} for row in page[:limit]],
+                "has_more": len(page) > limit}
 
 
 def test_qr_tokens_are_unique_hashed_and_ttl_uses_configuration():
@@ -439,6 +502,19 @@ def test_pc_retrieval_api_path_releases_slot_and_rejects_rescan():
         assert receipt["completed_at"] and receipt["wrong_item_out"] is False
         history = client.get("/api/retrieval-sessions/history")
         assert history.status_code == 200 and history.json()[0]["slot_code"] == "M-04"
+        app.dependency_overrides.pop(get_current_user, None)
+        public = client.get("/api/retrieval-sessions/public/history?limit=1")
+        assert public.status_code == 200
+        assert len(public.json()["items"]) == 1
+        assert set(public.json()["items"][0]) == {"id", "item_label", "retrieved_at"}
+        assert public.json()["items"][0]["item_label"] == "Retrieved item"
+        local_date = datetime.fromisoformat(public.json()["items"][0]["retrieved_at"]).astimezone(timezone(timedelta(hours=8))).date()
+        by_month = client.get(f"/api/retrieval-sessions/public/history?month={local_date:%Y-%m}")
+        by_date = client.get(f"/api/retrieval-sessions/public/history?search_date={local_date:%Y-%m-%d}")
+        assert len(by_month.json()["items"]) == len(by_date.json()["items"]) == 1
+        assert client.get("/api/retrieval-sessions/public/history?limit=51").status_code == 422
+        assert client.get("/api/retrieval-sessions/public/history?month=2026-99").status_code == 422
+        assert client.get("/api/retrieval-sessions/public/history?search_date=not-a-date").status_code == 422
         app.dependency_overrides[get_current_user] = lambda: UserResponse(
             id=str(other_id)
         )
