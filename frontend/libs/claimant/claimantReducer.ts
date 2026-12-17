@@ -12,6 +12,7 @@ export const initialClaimantState: ClaimantState = {
   searchDraft: { description: "", photoName: null },
   filters: { lastSeenLocation: "", lastSeenAt: "" },
   searchRequestId: null,
+  searchRunId: null,
   searchSummary: null,
   searchStatus: "idle",
   searchError: null,
@@ -27,14 +28,15 @@ export type ClaimantAction =
   | { type: "HYDRATE"; state: ClaimantState }
   | { type: "DRAFT_UPDATED"; draft: SearchDraft }
   | { type: "FILTERS_UPDATED"; filters: SearchFilters }
-  | { type: "SEARCH_STARTED" }
-  | { type: "SEARCH_SUCCEEDED"; results: SearchResult[]; searchRequestId: string; searchSummary: string | null }
-  | { type: "SEARCH_FAILED"; message: string }
+  | { type: "SEARCH_STARTED"; runId: string; filters: SearchFilters }
+  | { type: "SEARCH_SUCCEEDED"; runId?: string; results: SearchResult[]; searchRequestId: string; searchSummary: string | null }
+  | { type: "SEARCH_FAILED"; runId: string; message: string }
   | { type: "CANDIDATE_REJECTED"; itemId: string }
   | { type: "ITEM_SELECTED"; item: SearchResult }
   | { type: "CLAIM_CONFIRMED"; item: SearchResult; session: NonNullable<ClaimantState["retrievalSession"]> }
   | { type: "RETRIEVAL_STATUS"; result: RetrievalSessionStatus }
   | { type: "RETRIEVAL_REPLACED"; session: NonNullable<ClaimantState["retrievalSession"]> }
+  | { type: "RETRIEVAL_DISMISSED" }
   | { type: "MISSING_REPORT_CREATED"; report: MissingReport }
   | { type: "HISTORY_LOADED"; records: RetrievalRecord[] };
 
@@ -47,6 +49,7 @@ export function claimantReducer(state: ClaimantState, action: ClaimantAction): C
         ...state,
         searchDraft: action.draft,
         searchStatus: "idle",
+        searchRunId: null,
         searchResults: [],
         searchRequestId: null,
         searchSummary: null,
@@ -54,12 +57,13 @@ export function claimantReducer(state: ClaimantState, action: ClaimantAction): C
         searchError: null,
       };
     case "FILTERS_UPDATED":
-      return { ...state, filters: action.filters, searchRequestId: null,
+      return { ...state, filters: action.filters, searchRunId: null, searchRequestId: null,
         searchSummary: null, searchResults: [], searchStatus: "idle" };
     case "SEARCH_STARTED":
-      return { ...state, searchStatus: "searching", searchError: null,
+      return { ...state, filters: action.filters, searchRunId: action.runId, searchStatus: "searching", searchError: null,
         searchRequestId: null, searchSummary: null, searchResults: [], rejectedCandidateIds: [] };
     case "SEARCH_SUCCEEDED":
+      if (action.runId && state.searchRunId !== action.runId) return state;
       return {
         ...state,
         searchStatus: action.results.length ? "results" : "empty",
@@ -68,9 +72,11 @@ export function claimantReducer(state: ClaimantState, action: ClaimantAction): C
         searchSummary: action.searchSummary,
         rejectedCandidateIds: [],
         selectedItem: null,
-        retrievalSession: null,
+        retrievalSession: state.retrievalSession?.status === "issued" || state.retrievalSession?.status === "validated"
+          ? state.retrievalSession : null,
       };
     case "SEARCH_FAILED":
+      if (state.searchRunId !== action.runId) return state;
       return { ...state, searchStatus: "error", searchError: action.message, searchResults: [] };
     case "CANDIDATE_REJECTED":
       return {
@@ -105,6 +111,10 @@ export function claimantReducer(state: ClaimantState, action: ClaimantAction): C
       } };
     case "RETRIEVAL_REPLACED":
       return { ...state, retrievalSession: action.session };
+    case "RETRIEVAL_DISMISSED":
+      return state.retrievalSession?.status === "completed"
+        ? { ...state, retrievalSession: null, selectedItem: null }
+        : state;
     case "MISSING_REPORT_CREATED":
       return { ...state, missingReport: action.report };
     case "HISTORY_LOADED":

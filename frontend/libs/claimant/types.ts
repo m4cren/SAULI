@@ -65,6 +65,7 @@ export interface ClaimantState {
   searchDraft: SearchDraft;
   filters: SearchFilters;
   searchRequestId: string | null;
+  searchRunId: string | null;
   searchSummary: string | null;
   searchStatus: SearchStatus;
   searchError: string | null;

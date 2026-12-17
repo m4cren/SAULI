@@ -7,7 +7,7 @@ import { useClaimant } from "@/hooks/useClaimant";
 import SearchResultCard from "./SearchResultCard";
 
 export default function SearchResultsPage() {
-  const { state, runSearch } = useClaimant();
+  const { state } = useClaimant();
   const visible = state.searchResults.filter((item) => !state.rejectedCandidateIds.includes(item.id));
   const allRejected = state.searchStatus === "results" && state.searchResults.length > 0 && visible.length === 0;
   const hasSearch = state.searchStatus === "results" || state.searchStatus === "empty";
@@ -44,7 +44,7 @@ export default function SearchResultsPage() {
         {state.searchStatus === "error" && (
           <div role="alert" className="client-card border border-[#efc7c7] p-5">
             <p className="mb-4 text-sm text-[#9d2727]">{state.searchError ?? "Search could not be completed."}</p>
-            <button type="button" onClick={() => void runSearch(state.filters)} className="client-primary-button w-full">Try again</button>
+            <Link href="/search/filters" className="client-primary-button w-full">Try again</Link>
           </div>
         )}
         {state.searchStatus === "empty" && (

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { claimantReducer, initialClaimantState } from "../libs/claimant/claimantReducer.ts";
+import { runSearchOnce } from "../libs/claimant/searchRequestGate.ts";
 
 const item = { id: "item-1", itemId: "item-1", matchCandidateId: "candidate-1", name: "Watch", matchPercent: 92,
   storageStatus: "stored", foundLocation: "Library", foundAt: "2026-10-11T12:00:00+08:00" };
@@ -57,4 +58,57 @@ test("a changed search clears the report source until new results arrive", () =>
   });
   assert.equal(state.searchRequestId, "search-two");
   assert.equal(state.searchSummary, "Watch near canteen");
+});
+
+test("completed retrieval is dismissed on leaving receipt and another claim can start", () => {
+  const session = { id: "session-1", issuedAt: "2026-10-11T00:00:00Z", status: "completed", itemSummary: "Watch" };
+  let state = claimantReducer(initialClaimantState, { type: "CLAIM_CONFIRMED", item, session });
+  state = claimantReducer(state, { type: "RETRIEVAL_DISMISSED" });
+  assert.equal(state.retrievalSession, null);
+  assert.equal(state.selectedItem, null);
+  const next = { ...session, id: "session-2", status: "issued" };
+  state = claimantReducer(state, { type: "CLAIM_CONFIRMED", item: other, session: next });
+  assert.equal(state.retrievalSession.id, "session-2");
+  state = claimantReducer(state, { type: "RETRIEVAL_DISMISSED" });
+  assert.equal(state.retrievalSession.id, "session-2", "an active retrieval must survive navigation");
+  state = claimantReducer(state, { type: "SEARCH_STARTED", runId: "another-search", filters: state.filters });
+  state = claimantReducer(state, { type: "SEARCH_SUCCEEDED", runId: "another-search", results: [other], searchRequestId: "another-result", searchSummary: null });
+  assert.equal(state.retrievalSession.id, "session-2", "search results must not discard an active pass");
+});
+
+test("a search moves through processing, empty results and retry without accepting stale responses", () => {
+  const filters = { lastSeenLocation: "Canteen", lastSeenAt: "2026-10-11T08:00" };
+  let state = claimantReducer(initialClaimantState, { type: "SEARCH_STARTED", runId: "run-1", filters });
+  assert.equal(state.searchStatus, "searching");
+  assert.deepEqual(state.filters, filters);
+  state = claimantReducer(state, { type: "SEARCH_SUCCEEDED", runId: "run-1", results: [], searchRequestId: "search-1", searchSummary: null });
+  assert.equal(state.searchStatus, "empty");
+  state = claimantReducer(state, { type: "SEARCH_STARTED", runId: "run-2", filters });
+  state = claimantReducer(state, { type: "SEARCH_FAILED", runId: "run-1", message: "old failure" });
+  assert.equal(state.searchStatus, "searching");
+  state = claimantReducer(state, { type: "SEARCH_FAILED", runId: "run-2", message: "network failure" });
+  assert.equal(state.searchStatus, "error");
+  state = claimantReducer(state, { type: "SEARCH_STARTED", runId: "run-3", filters });
+  state = claimantReducer(state, { type: "SEARCH_SUCCEEDED", runId: "run-2", results: [item], searchRequestId: "stale", searchSummary: null });
+  assert.equal(state.searchStatus, "searching");
+  state = claimantReducer(state, { type: "SEARCH_SUCCEEDED", runId: "run-3", results: [item], searchRequestId: "search-3", searchSummary: "Watch" });
+  assert.equal(state.searchStatus, "results");
+  assert.equal(state.searchRequestId, "search-3");
+});
+
+test("one processing run issues one request even if its effect runs repeatedly", async () => {
+  const inFlight = new Set();
+  let resolve;
+  let calls = 0;
+  const first = runSearchOnce(inFlight, "run-1", () => {
+    calls++;
+    return new Promise((done) => { resolve = done; });
+  });
+  const duplicate = runSearchOnce(inFlight, "run-1", () => { calls++; return Promise.resolve("duplicate"); });
+  assert.equal(duplicate, null);
+  assert.equal(calls, 1);
+  resolve("results");
+  assert.equal(await first, "results");
+  assert.equal(inFlight.size, 0);
+  assert.equal(await runSearchOnce(inFlight, "run-2", () => Promise.resolve("new search")), "new search");
 });

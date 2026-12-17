@@ -1,7 +1,9 @@
 "use client";
 
 import { createContext, useEffect, useReducer, useRef, useSyncExternalStore, type ReactNode } from "react";
+import { usePathname } from "next/navigation";
 import { claimantReducer, initialClaimantState } from "@/libs/claimant/claimantReducer";
+import { runSearchOnce } from "@/libs/claimant/searchRequestGate";
 import { createMissingReport, createRetrievalSession, decideMatch, getRetrievalSession, replaceRetrievalSession, searchFoundItems, type IssuedRetrieval } from "@/libs/api/sauli";
 import type {
   ClaimantState,
@@ -15,7 +17,8 @@ interface ClaimantContextValue {
   state: ClaimantState;
   setDraft: (draft: SearchDraft) => void;
   setFilters: (filters: SearchFilters) => void;
-  runSearch: (filters: SearchFilters) => Promise<void>;
+  beginSearch: (filters: SearchFilters) => void;
+  runSearch: () => Promise<void>;
   rejectCandidate: (item: SearchResult) => Promise<void>;
   confirmCandidate: (item: SearchResult) => Promise<void>;
   refreshRetrieval: () => Promise<void>;
@@ -50,7 +53,9 @@ function loadInitialState(userId: string): ClaimantState {
       return { ...parsed, filters: {
         lastSeenLocation: typeof lastSeenLocation === "string" ? lastSeenLocation : "",
         lastSeenAt: typeof lastSeenAt === "string" ? lastSeenAt : "",
-      }, searchRequestId: parsed.searchRequestId ?? null,
+      }, searchRunId: parsed.searchRunId ?? null,
+      searchStatus: parsed.searchStatus === "searching" && !parsed.searchRunId ? "idle" : parsed.searchStatus,
+      searchRequestId: parsed.searchRequestId ?? null,
       searchSummary: parsed.searchSummary ?? null,
       retrievalSession: parsed.retrievalSession ? {
         ...parsed.retrievalSession,
@@ -73,6 +78,8 @@ export default function ClaimantProvider({ children, userId }: { children: React
   const [state, dispatch] = useReducer(claimantReducer, userId, loadInitialState);
   const ready = useSyncExternalStore(subscribeToBrowser, clientSnapshot, serverSnapshot);
   const storageKey = `sauli-claimant-integration-v4:${userId}`;
+  const pathname = usePathname();
+  const searchInFlight = useRef(new Set<string>());
   const retrievalRefreshInFlight = useRef(false);
   const missingReportKey = useRef<{ searchId: string; key: string } | null>(null);
   const reportInFlight = useRef(false);
@@ -88,24 +95,36 @@ export default function ClaimantProvider({ children, userId }: { children: React
     if (ready) sessionStorage.setItem(storageKey, JSON.stringify(state));
   }, [ready, state, storageKey]);
 
-  async function runSearch(filters: SearchFilters) {
-    dispatch({ type: "FILTERS_UPDATED", filters });
-    dispatch({ type: "SEARCH_STARTED" });
+  useEffect(() => {
+    if (ready && state.retrievalSession?.status === "completed" && !pathname.startsWith("/retrieval/")) {
+      dispatch({ type: "RETRIEVAL_DISMISSED" });
+    }
+  }, [ready, pathname, state.retrievalSession?.status]);
+
+  function beginSearch(filters: SearchFilters) {
+    dispatch({ type: "SEARCH_STARTED", runId: crypto.randomUUID(), filters });
+  }
+
+  async function runSearch() {
+    const runId = state.searchRunId;
+    if (!runId || state.searchStatus !== "searching") return;
     try {
       const input = { description: state.searchDraft.description,
-        last_seen_location: filters.lastSeenLocation || null,
-        last_seen_at: filters.lastSeenAt ? new Date(filters.lastSeenAt).toISOString() : null };
-      const response = await searchFoundItems(input, crypto.randomUUID());
+        last_seen_location: state.filters.lastSeenLocation || null,
+        last_seen_at: state.filters.lastSeenAt ? new Date(state.filters.lastSeenAt).toISOString() : null };
+      const request = runSearchOnce(searchInFlight.current, runId, () => searchFoundItems(input, runId));
+      if (!request) return;
+      const response = await request;
       const results: SearchResult[] = response.results.map((item) => ({
         id: item.item_id, itemId: item.item_id, matchCandidateId: item.match_candidate_id, name: item.name, matchPercent: item.rank_score,
         storageStatus: "stored", foundLocation: item.found_location, foundAt: item.found_at,
         rank: item.rank, summary: item.summary, explanation: item.explanation,
         matchedAttributes: item.matched_attributes, differences: item.differences, imageUrl: item.front_image_url,
       }));
-      dispatch({ type: "SEARCH_SUCCEEDED", results, searchRequestId: response.search_request_id,
+      dispatch({ type: "SEARCH_SUCCEEDED", runId, results, searchRequestId: response.search_request_id,
         searchSummary: response.query.summary });
     } catch (error) {
-      dispatch({ type: "SEARCH_FAILED", message: error instanceof Error ? error.message : "Search is unavailable. Please try again." });
+      dispatch({ type: "SEARCH_FAILED", runId, message: error instanceof Error ? error.message : "Search is unavailable. Please try again." });
     }
   }
 
@@ -161,6 +180,7 @@ export default function ClaimantProvider({ children, userId }: { children: React
     state,
     setDraft: (draft) => dispatch({ type: "DRAFT_UPDATED", draft }),
     setFilters: (filters) => dispatch({ type: "FILTERS_UPDATED", filters }),
+    beginSearch,
     runSearch,
     rejectCandidate,
     confirmCandidate,
