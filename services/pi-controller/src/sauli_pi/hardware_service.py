@@ -24,6 +24,7 @@ from sauli_pi.communication.esp32_serial import EspLink
 from sauli_pi.config import Config, read_credential
 from sauli_pi.hardware.controller import GPIOController
 from sauli_pi.hx711_presence import BENCH_DISABLED_SLOTS, HX711PresenceSession
+from sauli_pi.weight_diagnostics import WeightDiagnostics
 from sauli_pi.workflows.door import DoorWorkflow
 
 LOG = logging.getLogger("sauli.hardware")
@@ -217,6 +218,9 @@ class HardwareService:
         self._simulated_presence: dict[str, bool] = {}
         self._hx_session: HX711PresenceSession | None = None
         self._weight_monitor: HX711PresenceSession | None = None
+        diagnostic_mode = os.getenv("SAULI_HX711_DIAGNOSTICS", "off").lower()
+        self._weight_diagnostics = WeightDiagnostics(
+            log_event, "events" if diagnostic_mode == "1" else diagnostic_mode)
         self._hx_monitor_error: str | None = None
         # Test-only wrong-lift incidents for empty alternative compartments.
         # These are warnings, NOT fabricated item-presence readings.
@@ -813,29 +817,20 @@ class HardwareService:
                         self._hx_monitor_error = None
                     self._changed()
         if self._weight_monitor is not None and telemetry.get("sensor_mode") == "hx711":
+            diagnostics_enabled = self._weight_diagnostics.mode != "off"
+            before = ({code: {"reference": state.change_reference,
+                              "candidate": state.candidate}
+                       for code, state in self._weight_monitor.slots.items()}
+                      if diagnostics_enabled else {})
             self._weight_monitor.observe(telemetry, self.esp.boot_id)
-            if os.getenv("SAULI_HX711_DIAGNOSTICS") == "1":
-                rows = {row.get("code"): row for row in telemetry.get("slots", [])
-                        if isinstance(row, dict)}
-                for code, state in self._weight_monitor.slots.items():
-                    row = rows.get(code, {})
-                    reading = self._weight_monitor._reading(row)
-                    classification = ("unexpected_" + state.unexpected_direction
-                                      if state.unexpected_direction else
-                                      "occupancy_changed" if state.expected is not None
-                                      and state.present != state.expected else "none")
-                    log_event("hx711_classification", slot=code, raw=row.get("raw"),
-                              filtered_g=reading, baseline_g=state.baseline,
-                              delta_g=(float(reading) - state.baseline
-                                       if isinstance(reading, (int, float)) else None),
-                              threshold_g=self._weight_monitor._change_threshold(code),
-                              stable=state.candidate is None and state.samples == 0,
-                              occupancy=state.expected, classification=classification,
-                              reason=("sensor_unavailable" if not self._weight_monitor._healthy(row)
-                                      else "awaiting_stability" if state.candidate
-                                      else "confirmed_change" if classification != "none"
-                                      else "below_threshold"),
-                              sequence=telemetry.get("seq"))
+            if diagnostics_enabled:
+                snapshot = self.esp.snapshot()
+                self._weight_diagnostics.observe(
+                    telemetry, self._weight_monitor, before, operation=self._local_operation,
+                    connection=snapshot["connection"],
+                    telemetry_age_s=(time.monotonic() - self.esp.last_telemetry_at
+                                     if self.esp.last_telemetry_at else None),
+                    frame_errors=snapshot["frame_errors"])
         if self._local_operation is None or (
                 self._local_operation.get("locked_on_close")
                 and self._local_operation.get("phase") == "fault"):
@@ -1091,6 +1086,11 @@ class HardwareService:
                     and door_state["door"] == "closed" and door_state["raw_level"] is not None):
                 self._deactivate_workflow_solenoid(operation["door"], "confirmed_door_closed")
                 operation["locked_on_close"] = True
+        if self._weight_diagnostics.mode != "off":
+            log_event("hx711_session_transition", kind=kind,
+                      assigned_slot=operation.get("assigned_slot") if operation else None,
+                      phase=operation.get("phase") if operation else None,
+                      door=operation.get("door") if operation else None)
         self._changed()
 
     def _changed(self) -> None:

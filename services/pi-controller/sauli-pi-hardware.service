@@ -8,7 +8,10 @@ Type=simple
 User=sauli
 Group=sauli
 WorkingDirectory=/home/sauli/sauli/services/pi-controller
+Environment=SAULI_HX711_DIAGNOSTICS=off
 ExecStart=/home/sauli/.venvs/sauli-pi-hardware/bin/python -m sauli_pi.hardware_service --config /etc/sauli/controller.json --hardware /etc/sauli/hardware.json
+StandardOutput=journal
+StandardError=journal
 Restart=on-failure
 RestartSec=5
 NoNewPrivileges=yes

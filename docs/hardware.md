@@ -8,6 +8,40 @@ The Pi BCM map is main light 24, buzzer 17, medium solenoid 23, pocket solenoid 
 
 See [the installation guide](../instruction.md) for wiring checks, migration order, Pi installation, ESP flashing, and supervised tests. The Pi detects signed weight changes relative to each resting baseline. A boot tare cannot establish occupancy. Only verified local HX711 completion can finalize the database transaction.
 
-For supervised weight diagnostics, set `SAULI_HX711_DIAGNOSTICS=1` in the Pi hardware service environment and restart that service. Its journal then records each slot's raw and filtered reading, resting baseline, difference, configured threshold, stability, expected occupancy, classification, and reason alongside the telemetry sequence. Turn this off after capturing the incident; it logs every live channel on each telemetry frame. The Hardware Debug page and kiosk workflow both use the Pi's `HX711PresenceSession` classification.
+Hardware Debug, placement, and retrieval use the same Pi `HX711PresenceSession` detector. Diagnostic logging observes its decisions without changing them. The 12-position map stays intact. P-06, P-08, M-02, and M-04 are intentionally disabled on the reduced bench; they cannot emit weight-change evidence. The other eight positions are monitored, and an unavailable active channel is labeled separately. Logging is off by default. `events` keeps a bounded 30-second in-memory history and writes it to journald when the shared detector accepts an unexpected change, followed by roughly 30 seconds of samples. `trace` additionally writes every live sample and should be used only for short supervised captures. The journal includes calibrated or bench-estimated readings where available; bench estimates are approximate, not per-cell calibrated grams. Existing door, solenoid, and serial events remain in the same journal. Diagnostic records contain no credentials, QR tokens, or personal information.
+
+On the Pi, deploy the reviewed commit using the existing repository remote and restart the installed service:
+
+```bash
+cd /home/sauli/sauli
+git pull --ff-only
+/home/sauli/.venvs/sauli-pi-hardware/bin/python -m pip install -e /home/sauli/sauli/services/pi-controller
+sudo install -m 0644 services/pi-controller/sauli-pi-hardware.service /etc/systemd/system/sauli-pi-hardware.service
+sudo systemctl daemon-reload
+sudo systemctl restart sauli-pi-hardware.service
+sudo systemctl status sauli-pi-hardware.service --no-pager
+```
+
+Activate bounded event capture, monitor, and export the journal:
+
+```bash
+sudo install -d -m 0755 /etc/systemd/system/sauli-pi-hardware.service.d
+printf '[Service]\nEnvironment=SAULI_HX711_DIAGNOSTICS=events\n' | sudo tee /etc/systemd/system/sauli-pi-hardware.service.d/weight-diagnostics.conf
+sudo systemctl daemon-reload
+sudo systemctl restart sauli-pi-hardware.service
+sudo journalctl -u sauli-pi-hardware.service -f -o short-iso
+sudo journalctl -u sauli-pi-hardware.service --since '1 hour ago' -o short-iso --no-pager > /home/sauli/sauli-weight-diagnostics.log
+```
+
+For a brief per-frame trace, replace `events` with `trace` in the drop-in and restart. After capture, deactivate verbose logging:
+
+```bash
+sudo rm -f /etc/systemd/system/sauli-pi-hardware.service.d/weight-diagnostics.conf
+sudo systemctl daemon-reload
+sudo systemctl restart sauli-pi-hardware.service
+sudo systemctl show sauli-pi-hardware.service -p Environment
+```
+
+The last command should show `SAULI_HX711_DIAGNOSTICS=off` from the installed unit. A restart resets the in-memory history; reproduce only after the service is running again. Share the exported log around the event for analysis.
 
 For the temporary December 2026 reduced-capacity HX711 build, see [the eight-sensor rollout](reduced-capacity-rollout.md). Four slots are physically isolated and marked out of service; all 12 remain mapped.
