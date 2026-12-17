@@ -1,10 +1,10 @@
 # SAULI local development
 
-This foundation uses Next.js 16 in `frontend/`, FastAPI in `services/api/`, Supabase Auth for Facebook sign-in, and an optional Ollama server. The signed-in landing page is `/`; `/auth/login` is public. Administrator sign-in uses `/auth/admin`; see [admin account setup](../services/README.md#dedicated-administrator-account).
+This foundation uses Next.js 16 in `frontend/`, FastAPI in `services/api/`, Supabase Auth for Google sign-in, and an optional Ollama server. The signed-in landing page is `/`; `/auth/login` is public. Administrator sign-in uses `/auth/admin`; see [admin account setup](../services/README.md#dedicated-administrator-account).
 
 ## Environment
 
-Keep real values in the existing ignored `frontend/.env` and `services/.env` files. If a file is absent, copy its `.env.example` first. Do not put Meta's app secret, a Supabase secret/service-role key, or an Ollama credential in a `NEXT_PUBLIC_` variable.
+Keep real values in the existing ignored `frontend/.env` and `services/.env` files. If a file is absent, copy its `.env.example` first. Do not put Google OAuth client secrets, a Supabase secret/service-role key, or an Ollama credential in a `NEXT_PUBLIC_` variable.
 
 `frontend/.env`:
 
@@ -55,19 +55,13 @@ cd frontend
 npm.cmd run dev
 ```
 
-Open `http://localhost:3000/auth/login`. `http://localhost:8000/health` should return `{"status":"ok"}` even if Ollama is offline. API documentation is at `http://localhost:8000/docs`.
+Open `http://localhost:3000/` to view the public homepage, then use the sign-in dialog to reach `/auth/login`. `http://localhost:8000/health` should return `{"status":"ok"}` even if Ollama is offline. API documentation is at `http://localhost:8000/docs`.
 
-## Configure Facebook OAuth
+## Configure Google OAuth
 
-1. In Supabase, open **Authentication → Providers → Facebook**. Enable it and enter the Meta app ID and app secret there. Keep the Meta app secret in the Supabase dashboard only.
-2. In Meta's **Facebook Login → Settings**, register this **Supabase Auth callback** as a Valid OAuth Redirect URI: `https://<project-ref>.supabase.co/auth/v1/callback`. Copy the exact callback shown by Supabase for your project.
-3. In Supabase **Authentication → URL Configuration**, set the Site URL to `https://sauli-system.vercel.app` and add this exact **application callback** to the redirect allowlist: `https://sauli-system.vercel.app/auth/callback`. The app stores the post-login destination in a short-lived cookie, so the OAuth `redirectTo` URL has no variable query string.
-4. If you also sign in locally, add `http://localhost:3000/auth/callback` to the same Supabase redirect allowlist. Keep Meta's redirect URI pointed at the Supabase Auth callback for the corresponding Supabase project.
-5. In Meta's Authentication and Account Creation use case, check that `public_profile` and `email` are **Ready for testing**. Facebook may still omit an email for a particular user, so the app treats it as optional.
-6. While the Meta app is in Development mode, use an administrator, developer, or tester account assigned to the app. Testers must accept the invitation. Public sign-in requires moving the app to Live mode and satisfying Meta's current review and permission requirements for the permissions you request.
+Google Cloud and Supabase Authentication are already configured for the deployed project. In another environment, enable the Google provider in Supabase and configure its client ID and secret there. The Google Cloud OAuth redirect URI is the Supabase Auth callback ending in `/auth/v1/callback`; the Supabase redirect allowlist contains the application callbacks `https://sauli-system.vercel.app/auth/callback` and `http://localhost:3000/auth/callback`. Keep the Site URL at `https://sauli-system.vercel.app/`. Do not add OAuth secrets to frontend environment files.
 
-The callback in **Meta** is the Supabase URL ending in `/auth/v1/callback`. The callback in **Supabase's redirect allowlist** is the Next.js URL ending in `/auth/callback`. Swapping them causes sign-in failures. See [Supabase's Facebook guide](https://supabase.com/docs/guides/auth/social-sign-in/auth-facebook) and [redirect URL guide](https://supabase.com/docs/guides/auth/redirect-urls) for current dashboard steps and Meta development-mode guidance.
-
+The application uses Supabase's PKCE code exchange at `/auth/callback`. Its post-login destination is a short-lived cookie checked by `safeLocalPath`. Existing Facebook sign-in should remain enabled in Supabase during the transition so legacy accounts can be linked or recovered. Do not merge accounts by email in application code. For legacy account continuity, use Supabase's verified identity linking while signed in to the original account, then confirm the Supabase user ID is unchanged. See [Supabase identity linking](https://supabase.com/docs/guides/auth/auth-identity-linking) and [Google sign-in](https://supabase.com/docs/guides/auth/social-login/auth-google).
 ## Ollama and protected API checks
 
 Install and start Ollama separately using the [official quickstart](https://docs.ollama.com/quickstart). The app does not launch Ollama or download models. Check its model-list API without loading a model:
@@ -78,7 +72,7 @@ curl.exe http://localhost:11434/api/tags
 
 For a private remote Ollama server, set `OLLAMA_HOST` in `services/.env` to the server's reachable private address, such as its Tailscale IP and port. Ensure the server listens on that interface and that the API host can reach it. Keep it private and restart FastAPI after changing the variable. The status route uses Ollama's [model-list API](https://docs.ollama.com/api/tags); an empty `models` array is a successful connection when no models are installed.
 
-After a real Facebook sign-in, use the **Supabase application access token** from `supabase.auth.getSession().data.session.access_token` in the signed-in browser app. Do not use `provider_token`, which belongs to Facebook. Place the access token in a local shell variable and call:
+After a real Google sign-in, use the **Supabase application access token** from `supabase.auth.getSession().data.session.access_token` in the signed-in browser app. Do not use `provider_token`, which belongs to the identity provider. Place the access token in a local shell variable and call:
 
 ```powershell
 $env:SAULI_ACCESS_TOKEN = '<Supabase application access token>'
@@ -92,10 +86,10 @@ The frontend's typed `getMe()` and `getOllamaStatus()` helpers in `frontend/libs
 ## Troubleshooting
 
 - **Missing URL/key:** Fill both environment files with values from the same Supabase project, then restart both servers. Never put a service-role key in the frontend.
-- **Redirect mismatch:** Check the exact Supabase callback in Meta and the exact Next.js callback in Supabase's allowlist, including scheme, host, port, and path.
-- **App not set up / permission error:** Check Meta app mode, assigned test roles, accepted invitations, and `public_profile`/`email` readiness.
+- **Redirect mismatch:** Check the exact Supabase callback in Google Cloud and the exact Next.js callback in Supabase's allowlist, including scheme, host, port, and path.
+- **App not set up / permission error:** Check the Google provider configuration and redirect allowlist.
 - **Sign-in returns to login:** Check browser cookies, project URL/key consistency, and the callback exchange. The callback shows a friendly message if consent was denied or exchange failed.
-- **API `401`:** Use a current Supabase application access token. A Facebook provider token is not accepted.
+- **API `401`:** Use a current Supabase application access token. A Google provider token is not accepted.
 - **Admin API `403`:** Sign-in worked, but this is not the dedicated admin account. Sign in at `/auth/admin` with the admin credentials. If that account still receives 403, check that both servers have the same `SAULI_ADMIN_USER_ID` and restart them. See [admin account setup](../services/README.md#dedicated-administrator-account).
 - **API `503`:** Check backend Supabase configuration or Auth availability. For Ollama status, check `OLLAMA_HOST` and connectivity from the API host.
 - **API `504`:** Increase `OLLAMA_TIMEOUT_SECONDS` or fix a slow/unreachable Ollama host.
@@ -103,4 +97,4 @@ The frontend's typed `getMe()` and `getOllamaStatus()` helpers in `frontend/libs
 
 ## Local checks
 
-From `frontend/`, run `npm.cmd run lint`, `npx.cmd tsc --noEmit`, `npm.cmd run test`, and `npm.cmd run build`. From `services/api/`, run `..\.venv\Scripts\python.exe -m pytest`. These checks mock external services; live Facebook OAuth and live Ollama connectivity still require your dashboard credentials and running services.
+From `frontend/`, run `npm.cmd run lint`, `npx.cmd tsc --noEmit`, `npm.cmd run test`, and `npm.cmd run build`. From `services/api/`, run `..\.venv\Scripts\python.exe -m pytest`. These checks mock external services; live Google OAuth and live Ollama connectivity still require your dashboard credentials and running services.

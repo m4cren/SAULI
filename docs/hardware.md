@@ -8,4 +8,6 @@ The Pi BCM map is main light 24, buzzer 17, medium solenoid 23, pocket solenoid 
 
 See [the installation guide](../instruction.md) for wiring checks, migration order, Pi installation, ESP flashing, and supervised tests. The Pi detects signed weight changes relative to each resting baseline. A boot tare cannot establish occupancy. Only verified local HX711 completion can finalize the database transaction.
 
+For supervised weight diagnostics, set `SAULI_HX711_DIAGNOSTICS=1` in the Pi hardware service environment and restart that service. Its journal then records each slot's raw and filtered reading, resting baseline, difference, configured threshold, stability, expected occupancy, classification, and reason alongside the telemetry sequence. Turn this off after capturing the incident; it logs every live channel on each telemetry frame. The Hardware Debug page and kiosk workflow both use the Pi's `HX711PresenceSession` classification.
+
 For the temporary December 2026 reduced-capacity HX711 build, see [the eight-sensor rollout](reduced-capacity-rollout.md). Four slots are physically isolated and marked out of service; all 12 remain mapped.

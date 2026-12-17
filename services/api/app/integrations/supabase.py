@@ -51,6 +51,8 @@ async def verify_supabase_user(
         # which PostgREST uses for database access.
         sauli_role = app_metadata.get("sauli_role")
         legacy_role = app_metadata.get("role")
+        providers = app_metadata.get("providers")
+        trusted_providers = [entry for entry in providers if isinstance(entry, str)] if isinstance(providers, list) else []
         return UserResponse(
             id=user_id,
             email=payload.get("email") or None,
@@ -58,6 +60,7 @@ async def verify_supabase_user(
             avatar_url=avatar if isinstance(avatar, str) else None,
             role=sauli_role if isinstance(sauli_role, str) else ("admin" if legacy_role == "admin" else None),
             auth_provider=app_metadata.get("provider") if isinstance(app_metadata.get("provider"), str) else None,
+            auth_providers=trusted_providers,
         )
     except (ValueError, TypeError, KeyError) as exc:
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Authentication service unavailable") from exc

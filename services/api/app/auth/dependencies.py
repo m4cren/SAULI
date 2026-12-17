@@ -15,8 +15,8 @@ async def get_current_user(
 
 
 async def get_claimant_user(user: Annotated[UserResponse, Depends(get_current_user)]) -> UserResponse:
-    if user.role == "admin" or user.auth_provider != "facebook":
-        raise HTTPException(403, "Facebook sign-in is required for claimant access.")
+    if user.role == "admin" or not ({user.auth_provider, *user.auth_providers} & {"google", "facebook"}):
+        raise HTTPException(403, "Google or existing Facebook sign-in is required for claimant access.")
     return user
 
 

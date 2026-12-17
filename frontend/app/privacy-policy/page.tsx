@@ -1,19 +1,20 @@
 import type { Metadata } from "next";
+import Link from "next/link";
 
 export const metadata: Metadata = {
   title: "Privacy Policy | SAULI",
   description: "How SAULI collects, uses, protects, and deletes personal data.",
 };
 
-const contact = "renrenofficial@gmail.com";
+const contact = "sauli.system@gmail.com";
 
 export default function PrivacyPolicyPage() {
   return (
     <main className="min-h-screen bg-[#f5faf9] px-5 py-12 text-[#12323a] sm:py-16">
       <article className="mx-auto max-w-3xl rounded-2xl border border-[#d6e8e5] bg-white px-6 py-10 shadow-sm sm:px-10">
-        <a href="/" className="text-sm font-semibold text-[#0b7275] hover:underline">SAULI</a>
+        <Link href="/" className="text-sm font-semibold text-[#0b7275] hover:underline">SAULI</Link>
         <h1 className="mt-5 text-3xl font-bold tracking-tight sm:text-4xl">Privacy Policy</h1>
-        <p className="mt-2 text-sm text-slate-500">Effective date: December 1, 2026</p>
+        <p className="mt-2 text-sm text-slate-500">Updated: December 17, 2026</p>
 
         <div className="mt-8 space-y-7 text-[15px] leading-7 text-slate-700">
           <section>
@@ -22,7 +23,7 @@ export default function PrivacyPolicyPage() {
           </section>
           <section>
             <h2 className="mb-2 text-lg font-semibold text-[#12323a]">2. Information we collect</h2>
-            <p>When you sign in using Facebook Login, SAULI may receive the profile information you authorize Facebook to share, such as your name, email address, profile picture, and an account identifier. We do not receive or store your Facebook password.</p>
+            <p>When you sign in with Google, Supabase Authentication receives basic account identity information, including your account identifier, email address, name, and available profile picture. SAULI uses this information to identify your account and support lost-and-found features. Existing Facebook-linked accounts may retain similar information from earlier sign-ins. SAULI does not receive your Google or Facebook password.</p>
             <p className="mt-2">When you use lost-and-found features, we process information you submit or generate, including missing-item reports, item descriptions and photographs, possible match decisions, ownership or retrieval confirmations, notifications, and transaction history. Our kiosk and security systems may also record item photographs, compartment activity, timestamps, device identifiers, error logs, and security-related records. Where surveillance cameras are used, relevant recordings may be reviewed by authorized personnel for item security and dispute resolution.</p>
           </section>
           <section>
@@ -30,8 +31,8 @@ export default function PrivacyPolicyPage() {
             <p>We use the information to authenticate users; operate missing-item reports and item searches; analyze photographs to describe items and suggest potential matches; send relevant notifications; verify and record item deposits and retrievals; protect the cabinet and its users; troubleshoot and improve service reliability; and meet applicable legal obligations. Automated item matching assists the process but does not, by itself, establish ownership.</p>
           </section>
           <section>
-            <h2 className="mb-2 text-lg font-semibold text-[#12323a]">4. Facebook Login</h2>
-            <p>Facebook Login is used to authenticate your SAULI account. We request only the permissions needed for this purpose and use the information received for SAULI services. You can remove SAULI from your Facebook-connected apps, but disconnecting Facebook does not automatically delete information already stored by SAULI. You can request deletion using the instructions below.</p>
+            <h2 className="mb-2 text-lg font-semibold text-[#12323a]">4. Account sign-in</h2>
+            <p>Google sign-in requests only basic identity and profile information for authentication. It does not give SAULI access to Gmail messages, Google Drive files, or unrelated Google services. Supabase manages the sign-in session. Existing Facebook sign-in may remain available for legacy accounts during the transition. Disconnecting a provider does not automatically delete SAULI records; you can request deletion below.</p>
           </section>
           <section>
             <h2 className="mb-2 text-lg font-semibold text-[#12323a]">5. Sharing and service providers</h2>
@@ -47,7 +48,7 @@ export default function PrivacyPolicyPage() {
           </section>
           <section id="data-deletion">
             <h2 className="mb-2 text-lg font-semibold text-[#12323a]">8. Data deletion requests</h2>
-            <p>To request deletion of your SAULI account information or data obtained through Facebook Login, email <a className="font-medium text-[#087c80] underline" href={`mailto:${contact}?subject=SAULI%20Data%20Deletion%20Request`}>{contact}</a> with the subject “SAULI Data Deletion Request.” Include the email address associated with your SAULI account and describe what you want deleted. Do not send your Facebook password. We will verify ownership and process eligible requests, subject to any records we are legally or reasonably required to retain for security, disputes, or auditing. More information is available on our <a href="/data-deletion" className="font-medium text-[#087c80] underline">Data Deletion Instructions</a> page.</p>
+            <p>To request deletion of your SAULI account information, email <a className="font-medium text-[#087c80] underline" href={`mailto:${contact}?subject=SAULI%20Data%20Deletion%20Request`}>{contact}</a> with the subject “SAULI Data Deletion Request.” Include the email address associated with your SAULI account and describe what you want deleted. Do not send passwords or access tokens. We verify account ownership and review eligible requests, subject to records that may need to be retained for security, disputes, or auditing. More information is available on our <Link href="/data-deletion" className="font-medium text-[#087c80] underline">Data Deletion Instructions</Link> page.</p>
           </section>
           <section>
             <h2 className="mb-2 text-lg font-semibold text-[#12323a]">9. Updates and contact</h2>

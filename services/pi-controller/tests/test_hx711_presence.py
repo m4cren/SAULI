@@ -117,6 +117,27 @@ def test_wrong_direction_on_empty_slot_warns_then_restores():
     assert session.slots["P-02"].present is False
 
 
+def test_m03_transient_at_unlock_cannot_become_empty_slot_removal_baseline():
+    initial = reading()
+    session = HX711PresenceSession(None, initial, boot_id="m03-idle")
+    for seq in (2, 3):
+        session.observe(update(initial, "M-03", 0.1, seq), "m03-idle")
+    expected = {code: code == "P-03" for code in CODES}
+    with pytest.raises(ValueError, match="hx711_baseline_unstable"):
+        session.attach(expected, update(initial, "M-03", 5.2, 4))
+    session.attach(expected, update(initial, "M-03", 0.1, 5))
+    assert session.slots["M-03"].baseline == 0.1
+    for seq, weight in enumerate((-0.2, 0.3, -0.6, 0.2, -0.3, 0.1), 6):
+        frame = update(initial, "M-03", weight, seq)
+        session.observe(frame, "m03-idle")
+        assert session.slots["M-03"].present is False
+        assert session.slots["M-03"].unexpected_direction is None
+    for seq in (12, 13):
+        session.observe(update(initial, "P-03", -20.0, seq), "m03-idle")
+    assert session.slots["P-03"].present is False
+    assert session.slots["M-03"].present is False
+
+
 def test_pi_diagnostics_and_workflow_share_one_movement_monitor(tmp_path):
     import asyncio
     from uuid import uuid4
@@ -149,6 +170,57 @@ def test_pi_diagnostics_and_workflow_share_one_movement_monitor(tmp_path):
             "movement_status"] == "increased"
         assert snapshot["local_warning"]["assigned_present"] is True
         assert not snapshot["local_warning"]["active"]
+    asyncio.run(run())
+
+
+def test_pi_retrieval_waits_out_noisy_m03_baseline_and_keeps_debug_in_sync(tmp_path):
+    import asyncio
+    from uuid import uuid4
+    from test_direct_commands import make_service, command, set_door
+
+    async def run():
+        device_id = str(uuid4())
+        service, _ = make_service(tmp_path, device_id)
+        async def noop(_message):
+            return None
+        service.esp.send = noop
+        service.esp.boot_id = "m03-workflow"
+        initial = bench_frame()
+        service.esp.last_telemetry = initial
+        await service._observe_local_telemetry(initial)
+        monitor = service._weight_monitor
+        payload = command(device_id, "pocket", "retrieval")
+        payload["assigned_slot"] = "P-03"
+        for entry in payload["expected_slots"]:
+            entry["present"] = entry["code"] == "P-03"
+        noisy = bench_frame(seq=2)
+        get(noisy, "M-03")["bench_estimated_grams"] = 5.2
+        service.esp.last_telemetry = noisy
+        service._start_local_operation(payload, {"workflow_id": str(uuid4())})
+        assert service._hx_session is None
+        assert service._hx_monitor_error == "hx711_baseline_unstable"
+        normal = bench_frame(seq=3)
+        await service._observe_local_telemetry(normal)
+        assert service._hx_session is monitor
+        assert get(service._simulated_telemetry(copy.deepcopy(normal)), "M-03")[
+            "movement_status"] == "ready"
+        service.door_workflow.start(payload["id"], "pocket", "closed")
+        service.door_workflow.pulsing()
+        service.door_workflow.unlock_activated()
+        set_door(service, "pocket", "open")
+        for seq, weight in enumerate((-0.5, 0.2, -0.8, 0.1), 4):
+            frame = bench_frame(seq=seq)
+            get(frame, "M-03")["bench_estimated_grams"] = weight
+            await service._observe_local_telemetry(frame)
+            assert not service._local_violations
+        for seq in (8, 9):
+            frame = bench_frame(seq=seq)
+            get(frame, "P-03")["bench_estimated_grams"] = -20.0
+            await service._observe_local_telemetry(frame)
+        assert service._local_present["P-03"] is False
+        assert service._local_present["M-03"] is False
+        assert not service._local_violations
+
     asyncio.run(run())
 
 

@@ -4,6 +4,7 @@ import { createContext, useEffect, useReducer, useRef, useSyncExternalStore, typ
 import { usePathname } from "next/navigation";
 import { claimantReducer, initialClaimantState } from "@/libs/claimant/claimantReducer";
 import { runSearchOnce } from "@/libs/claimant/searchRequestGate";
+import { PUBLIC_SEARCH_DRAFT_KEY } from "@/libs/claimant/publicDraft";
 import { createMissingReport, createRetrievalSession, decideMatch, getRetrievalSession, replaceRetrievalSession, searchFoundItems, type IssuedRetrieval } from "@/libs/api/sauli";
 import type {
   ClaimantState,
@@ -46,6 +47,7 @@ function isStoredState(value: unknown): value is ClaimantState {
 function loadInitialState(userId: string): ClaimantState {
   if (typeof window === "undefined") return initialClaimantState;
   try {
+    const publicDescription = sessionStorage.getItem(PUBLIC_SEARCH_DRAFT_KEY);
     const raw = sessionStorage.getItem(`sauli-claimant-integration-v4:${userId}`);
     const parsed: unknown = raw ? JSON.parse(raw) : null;
     if (isStoredState(parsed)) {
@@ -68,6 +70,7 @@ function loadInitialState(userId: string): ClaimantState {
         retriever: parsed.retrievalSession.retriever ?? null,
       } : null };
     }
+    if (publicDescription) return { ...initialClaimantState, searchDraft: { ...initialClaimantState.searchDraft, description: publicDescription.slice(0, 501) } };
   } catch {
     // Prototype state is disposable; a corrupt value starts a fresh session.
   }
@@ -92,7 +95,10 @@ export default function ClaimantProvider({ children, userId }: { children: React
   }
 
   useEffect(() => {
-    if (ready) sessionStorage.setItem(storageKey, JSON.stringify(state));
+    if (ready) {
+      sessionStorage.setItem(storageKey, JSON.stringify(state));
+      sessionStorage.removeItem(PUBLIC_SEARCH_DRAFT_KEY);
+    }
   }, [ready, state, storageKey]);
 
   useEffect(() => {

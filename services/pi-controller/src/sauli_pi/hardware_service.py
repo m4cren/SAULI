@@ -814,6 +814,28 @@ class HardwareService:
                     self._changed()
         if self._weight_monitor is not None and telemetry.get("sensor_mode") == "hx711":
             self._weight_monitor.observe(telemetry, self.esp.boot_id)
+            if os.getenv("SAULI_HX711_DIAGNOSTICS") == "1":
+                rows = {row.get("code"): row for row in telemetry.get("slots", [])
+                        if isinstance(row, dict)}
+                for code, state in self._weight_monitor.slots.items():
+                    row = rows.get(code, {})
+                    reading = self._weight_monitor._reading(row)
+                    classification = ("unexpected_" + state.unexpected_direction
+                                      if state.unexpected_direction else
+                                      "occupancy_changed" if state.expected is not None
+                                      and state.present != state.expected else "none")
+                    log_event("hx711_classification", slot=code, raw=row.get("raw"),
+                              filtered_g=reading, baseline_g=state.baseline,
+                              delta_g=(float(reading) - state.baseline
+                                       if isinstance(reading, (int, float)) else None),
+                              threshold_g=self._weight_monitor._change_threshold(code),
+                              stable=state.candidate is None and state.samples == 0,
+                              occupancy=state.expected, classification=classification,
+                              reason=("sensor_unavailable" if not self._weight_monitor._healthy(row)
+                                      else "awaiting_stability" if state.candidate
+                                      else "confirmed_change" if classification != "none"
+                                      else "below_threshold"),
+                              sequence=telemetry.get("seq"))
         if self._local_operation is None or (
                 self._local_operation.get("locked_on_close")
                 and self._local_operation.get("phase") == "fault"):

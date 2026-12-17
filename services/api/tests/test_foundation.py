@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta, timezone
+import asyncio
 
 import httpx
 from fastapi.testclient import TestClient
@@ -7,6 +8,9 @@ from pydantic import ValidationError
 from app.config import Settings
 from app.main import create_app
 from app.schemas.search import SearchRequest
+from app.auth.dependencies import get_claimant_user
+from app.schemas.auth import UserResponse
+from fastapi import HTTPException
 
 
 class FakeAuthClient:
@@ -119,7 +123,7 @@ def test_production_cors_does_not_allow_localhost():
 
 
 def test_health_starts_without_supabase_or_ollama():
-    with TestClient(create_app(Settings())) as client:
+    with TestClient(create_app(Settings(supabase_url="", supabase_publishable_key="", supabase_service_role_key=""))) as client:
         health = client.get("/health").json()
         assert health["status"] == "degraded"
         assert health["api"] == "ready"
@@ -146,9 +150,41 @@ def test_me_uses_supabase_auth_user_endpoint():
         app.state.auth_http = auth
         result = client.get("/api/v1/me", headers={"Authorization": "Bearer app-access-token"})
         assert result.status_code == 200
-        assert result.json() == {"id": "user-1", "email": None, "name": "Alex", "avatar_url": None, "role": None, "auth_provider": "facebook"}
+        assert result.json() == {"id": "user-1", "email": None, "name": "Alex", "avatar_url": None, "role": None, "auth_provider": "facebook", "auth_providers": []}
         assert auth.url == "https://project.supabase.co/auth/v1/user"
         assert auth.headers == {"apikey": "public-key", "Authorization": "Bearer app-access-token"}
+
+
+def test_google_and_legacy_linked_claimants_keep_access_without_admin_privileges():
+    for user in (
+        UserResponse(id="google", auth_provider="google"),
+        UserResponse(id="facebook", auth_provider="facebook"),
+        UserResponse(id="linked", auth_provider="email", auth_providers=["facebook", "google"]),
+    ):
+        assert asyncio.run(get_claimant_user(user)) is user
+    for user in (
+        UserResponse(id="email", auth_provider="email"),
+        UserResponse(id="admin", role="admin", auth_provider="google"),
+    ):
+        try:
+            asyncio.run(get_claimant_user(user))
+        except HTTPException as error:
+            assert error.status_code == 403
+        else:
+            raise AssertionError("Unauthorized account gained claimant access")
+
+
+def test_supabase_trusted_linked_providers_are_read_without_user_metadata_roles():
+    app = make_app()
+    with TestClient(app) as client:
+        app.state.auth_http = FakeAuthClient(httpx.Response(200, json={
+            "id": "linked", "app_metadata": {"provider": "facebook", "providers": ["facebook", "google"]},
+            "user_metadata": {"sauli_role": "admin", "providers": ["email"]},
+        }))
+        response = client.get("/api/v1/me", headers={"Authorization": "Bearer token"})
+        assert response.status_code == 200
+        assert response.json()["auth_providers"] == ["facebook", "google"]
+        assert response.json()["role"] is None
 
 
 def test_sauli_admin_role_uses_trusted_app_metadata_without_changing_supabase_role():

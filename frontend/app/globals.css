@@ -88,8 +88,8 @@ textarea.client-field { height: auto; }
 .client-nav-link:focus-visible { outline: 2px solid #0b474f; outline-offset: -4px; }
 .client-hero-center .client-hero-back { display: flex; width: fit-content; text-align: left; }
 .client-login-hero { display: flex; min-height: min(46dvh, 430px); align-items: center; justify-content: center; padding: calc(35px + env(safe-area-inset-top)) 18px 33px; border-radius: 0 0 36% 36% / 0 0 8% 8%; }
-.client-login-shell .facebook-button { min-height: 55px; border-color: #0866ff; background: #0866ff; color: #fff; }
-.client-login-shell .facebook-button:hover { background: #0059e6; }
+.client-login-shell .google-button { min-height: 55px; border-color: #747775; background: #fff; color: #1f1f1f; }
+.client-login-shell .google-button:hover { background: #f8f9fa; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto !important; animation-duration: .01ms !important; transition-duration: .01ms !important; }
   .client-loading-track span { width: 100%; }

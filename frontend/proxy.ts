@@ -1,7 +1,7 @@
 import { createServerClient } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
 import { getSupabaseConfig } from "@/libs/supabase/config";
-import { isFacebookClaimant } from "@/libs/auth/claimant";
+import { isClaimant } from "@/libs/auth/claimant";
 import { safeLocalPath } from "@/libs/auth/redirect";
 
 export async function proxy(request: NextRequest) {
@@ -24,8 +24,8 @@ export async function proxy(request: NextRequest) {
 
   const { data } = await supabase.auth.getUser();
   const pathname = request.nextUrl.pathname;
-  const claimantPage = pathname === "/" || /^(\/search|\/missing|\/retrieval|\/history)(\/|$)/.test(pathname);
-  const facebookClaimant = isFacebookClaimant(data.user);
+  const claimantPage = /^(\/search|\/missing|\/retrieval|\/history)(\/|$)/.test(pathname);
+  const claimant = isClaimant(data.user);
 
   function redirectWithAuthCookies(url: URL) {
     const redirect = NextResponse.redirect(url);
@@ -34,12 +34,12 @@ export async function proxy(request: NextRequest) {
     return redirect;
   }
 
-  if (claimantPage && !facebookClaimant) {
+  if (claimantPage && !claimant) {
     const login = new URL("/auth/login", request.url);
     login.searchParams.set("next", `${request.nextUrl.pathname}${request.nextUrl.search}`);
     return redirectWithAuthCookies(login);
   }
-  if (pathname === "/auth/login" && facebookClaimant) {
+  if (pathname === "/auth/login" && claimant) {
     const next = safeLocalPath(request.nextUrl.searchParams.get("next"));
     return redirectWithAuthCookies(new URL(next, request.url));
   }

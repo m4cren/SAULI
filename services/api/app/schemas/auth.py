@@ -1,4 +1,4 @@
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 class UserResponse(BaseModel):
@@ -8,3 +8,4 @@ class UserResponse(BaseModel):
     avatar_url: str | None = None
     role: str | None = None
     auth_provider: str | None = None
+    auth_providers: list[str] = Field(default_factory=list)

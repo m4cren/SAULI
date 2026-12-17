@@ -20,7 +20,7 @@ const aldrich = localFont({
 
 export const metadata: Metadata = {
   title: "SAULI",
-  description: "SAULI account portal",
+  description: "SAULI helps people report, search for, and securely retrieve lost belongings.",
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {

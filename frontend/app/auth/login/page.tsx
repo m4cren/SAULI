@@ -10,7 +10,7 @@ export default async function Page({
   const next = safeLocalPath(params.next);
   const message =
     params.error === "denied"
-      ? "Facebook sign-in was cancelled. You can try again when ready."
+      ? "Sign-in was cancelled. You can try again when ready."
       : params.error === "callback"
         ? "We could not finish signing you in. Please try again."
         : undefined;

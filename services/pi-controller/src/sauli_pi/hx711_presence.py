@@ -121,17 +121,35 @@ class HX711PresenceSession:
                 if isinstance(row, dict)}
         if set(rows) != set(expected) or self.invalid:
             raise ValueError("hx711_sensor_data_incomplete")
+        sequence = telemetry.get("seq")
+        if (self.last_seq is not None and
+                (type(sequence) is not int or sequence < self.last_seq)):
+            raise ValueError("hx711_baseline_stale")
+        references: dict[str, float] = {}
         for code, state in self.slots.items():
             current = self._reading(rows[code])
             if not self._healthy(rows[code]) or current is None:
                 continue
             value = float(current)
+            if self.last_seq is not None:
+                # The debug monitor already has a resting reference. Do not
+                # rebase it onto one noisy unlock-time sample: when that
+                # sample falls back, an empty slot looks like a removal.
+                if (state.candidate is not None
+                        or abs(value - state.change_reference) >= self._change_threshold(code)):
+                    raise ValueError("hx711_baseline_unstable")
+                references[code] = state.change_reference
+            else:
+                references[code] = value
+        for code, state in self.slots.items():
+            if code not in references:
+                continue
             state.expected = expected[code]
             state.present = expected[code]
-            state.baseline = value
-            state.change_reference = value
-            state.empty_reference = value if not expected[code] else None
-            state.last_reading = value
+            state.baseline = references[code]
+            state.change_reference = references[code]
+            state.empty_reference = references[code] if not expected[code] else None
+            state.last_reading = float(self._reading(rows[code]))
             state.candidate = None
             state.samples = 0
             state.last_direction = None
