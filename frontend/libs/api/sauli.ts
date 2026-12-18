@@ -48,6 +48,7 @@ export interface KioskDevice { id: string; unit_id: string; device_code: string;
 export interface SauliUnit { id: string; unit_code: string; display_name: string; campus_code: string; campus_name: string; building_name: string; floor: string | null; location_description: string | null; status: "provisioning" | "active" | "maintenance" | "inactive" | "retired"; capacity: { total: number; available: number; reserved: number; occupied: number; out_of_service: number }; devices: KioskDevice[] }
 export interface StorageSlotImages { item_id: string; front_image_url: string | null; back_image_url: string | null }
 export interface SlotAvailability { size_class: StorageSize; available: number; reserved: number; occupied: number; can_assign: boolean }
+export interface AllSlotAvailability { pocket: SlotAvailability; medium: SlotAvailability }
 export interface ClaimDecision { match_candidate_id: string; decision: "accepted" | "rejected"; item_id: string | null; slot_code: string | null; section: string | null }
 export interface MatchResult { item_id: string; match_candidate_id: string; rank: number; rank_score: number; name: string; summary: string; found_location: string; found_at: string; front_image_url: string | null; matched_attributes: string[]; differences: string[]; explanation: string; score_breakdown: Record<string, number> }
 export interface SearchResponse { search_request_id: string; query: { summary: string | null; last_seen_location: string | null }; results: MatchResult[] }
@@ -161,6 +162,9 @@ export function simulateItemPlacement(itemId: string, slotCode: string) {
 }
 export function getSlotAvailability(size: StorageSize) {
   return kioskApi<SlotAvailability>(`/api/storage-slots/availability?size_class=${size}`);
+}
+export function getAllSlotAvailability() {
+  return kioskApi<AllSlotAvailability>("/api/storage-slots/availability/all", { signal: AbortSignal.timeout(5000) });
 }
 export async function getStorageSlots(unitId?: string) {
   const rows = await api<StorageSlot[]>(`/api/storage-slots${unitId ? `?unit_id=${encodeURIComponent(unitId)}` : ""}`, { headers: await authHeaders() });

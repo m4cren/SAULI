@@ -88,3 +88,31 @@ def test_expected_workflow_change_also_captures_before_and_after():
                and e.get("classification") == "expected_workflow_change" for e in events)
     assert any(e["event"] == "hx711_capture_sample" and e["period"] == "before" for e in events)
     assert any(e["event"] == "hx711_capture_sample" and e["period"] == "after" for e in events)
+
+
+def test_closed_other_door_stays_in_diagnostics_without_weight_event():
+    events = []
+    diagnostics = WeightDiagnostics(
+        lambda event, **fields: events.append({"event": event, **fields}), "events")
+    initial = bench_frame()
+    expected = {code: code == "P-01" for code in CODES}
+    detector = HX711PresenceSession(expected, initial, boot_id="doors",
+                                    partial_bench=True, workflow_door="medium")
+    for seq in (2, 3, 4, 5):
+        frame = bench_frame(seq=seq)
+        get(frame, "P-01")["bench_estimated_grams"] = 5.0
+        get(frame, "M-03")["bench_estimated_grams"] = 20.0 if seq >= 4 else 0.0
+        before = {code: {"reference": state.change_reference, "candidate": state.candidate}
+                  for code, state in detector.slots.items()}
+        detector.observe(frame, "doors")
+        diagnostics.observe(frame, detector, before,
+                            operation={"assigned_slot": "M-03", "phase": "door_open"})
+    assert not any(e["event"] == "hx711_weight_decision" and e.get("slot") == "P-01"
+                   and e["decision"] == "accepted" for e in events)
+    assert any(e["event"] == "hx711_weight_decision" and e.get("slot") == "M-03"
+               and e["decision"] == "accepted" and e["reason"] == "stable_threshold_change"
+               for e in events)
+    assert any(item["slot"] == "P-01" and item["raw"] is not None
+               and item["reason"] == "outside_authorized_door_group"
+               for e in events if e["event"] == "hx711_capture_sample"
+               for item in e["slots"])

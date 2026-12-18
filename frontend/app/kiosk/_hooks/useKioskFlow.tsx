@@ -1,7 +1,7 @@
 "use client";
 
 import { createContext, useContext, useEffect, useReducer, useRef, useState, type ReactNode } from "react";
-import { analyzeFoundItem, confirmAndStoreFoundItem, getHardwareWorkflow, getSlotAvailability, reconcileFoundItemReview, requestFoundUnlock, requestRetrievalUnlock, SauliApiError, setCaptureLight, simulateItemPlacement, simulateRetrievalEvent, validateRetrievalQr, type FoundItemAnalysis, type HardwareWorkflow, type SlotAvailability } from "@/libs/api/sauli";
+import { analyzeFoundItem, confirmAndStoreFoundItem, getAllSlotAvailability, getHardwareWorkflow, reconcileFoundItemReview, requestFoundUnlock, requestRetrievalUnlock, SauliApiError, setCaptureLight, simulateItemPlacement, simulateRetrievalEvent, validateRetrievalQr, type AllSlotAvailability, type FoundItemAnalysis, type HardwareWorkflow, type SlotAvailability } from "@/libs/api/sauli";
 import { BrowserQRCodeReader } from "@zxing/browser";
 import { mediumCodes, pocketCodes, type StorageSize } from "@/libs/storage/slots";
 import type { Compartment } from "../_types/kiosk";
@@ -10,14 +10,21 @@ import { initialKioskState, kioskReducer } from "./kioskReducer";
 import { hardwareWorkflowError, isFinalizedPlacement, isFinalizedRetrieval, isResolvedWarning, resolveUnlockStatus, type KioskUnlockStatus } from "./kioskUnlockStatus";
 import { createCaptureLightQueue } from "./captureLightQueue";
 import { homeCapacity as classifyHomeCapacity } from "./homeCapacity";
+import { AvailabilityRequests } from "./availabilityRequests";
 
 const allowedImageTypes = new Set(["image/png", "image/jpeg", "image/webp"]);
 const queueLight = createCaptureLightQueue(setCaptureLight);
+const AVAILABILITY_POLL_MS = 30_000;
 
-function useKioskFlow() {
+function useKioskFlow(initialAvailability: AllSlotAvailability | null) {
   const [state, dispatch] = useReducer(kioskReducer, initialKioskState);
-  const [availability, setAvailability] = useState<Partial<Record<StorageSize, SlotAvailability>>>({});
+  const [availability, setAvailability] = useState<Partial<Record<StorageSize, SlotAvailability>>>(initialAvailability ?? {});
   const [availabilityError, setAvailabilityError] = useState(false);
+  const [requests] = useState(() => new AvailabilityRequests<AllSlotAvailability>(getAllSlotAvailability, (value, failed) => {
+    setAvailability(value ?? {});
+    setAvailabilityError(failed);
+  }));
+  const initialAvailabilityPending = useRef(initialAvailability !== null);
   const [analysis, setAnalysis] = useState<FoundItemAnalysis | null>(null);
   const [busy, setBusy] = useState(false);
   const [hardwareOnline, setHardwareOnline] = useState<boolean | null>(null);
@@ -90,30 +97,44 @@ function useKioskFlow() {
   useEffect(() => {
     if (state.screen.mode !== "home") return;
     let active = true;
-    let polling = false;
-    async function refreshHomeCapacity() {
-      if (polling) return;
-      polling = true;
-      try {
-        const [pocket, medium] = await Promise.all([getSlotAvailability("pocket"), getSlotAvailability("medium")]);
-        if (active) { setAvailability({ pocket, medium }); setAvailabilityError(false); }
-      } catch {
-        if (active) { setAvailability({}); setAvailabilityError(true); }
-      } finally { polling = false; }
+    let cycle = 0;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const poll = async (fresh = false, startedInCycle = cycle) => {
+      if (!active || document.hidden) return;
+      try { await requests.refresh(fresh); } catch { /* The error state is shown on the homepage. */ }
+      if (active && startedInCycle === cycle && !document.hidden) timer = setTimeout(() => void poll(), AVAILABILITY_POLL_MS);
+    };
+    const onVisibility = () => {
+      cycle++;
+      if (timer) clearTimeout(timer);
+      timer = null;
+      if (document.hidden) requests.invalidate();
+      else void poll(true);
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    if (initialAvailabilityPending.current && !document.hidden) {
+      initialAvailabilityPending.current = false;
+      timer = setTimeout(() => void poll(), AVAILABILITY_POLL_MS);
+    } else {
+      initialAvailabilityPending.current = false;
+      void poll(true);
     }
-    void refreshHomeCapacity();
-    const interval = window.setInterval(() => void refreshHomeCapacity(), 5000);
-    return () => { active = false; window.clearInterval(interval); };
-  }, [state.screen.mode]);
+    return () => {
+      active = false;
+      cycle++;
+      if (timer) clearTimeout(timer);
+      document.removeEventListener("visibilitychange", onVisibility);
+      requests.invalidate();
+    };
+  }, [state.screen.mode, requests]);
 
+  const screenStep = state.screen.mode === "home" ? null : state.screen.step;
   useEffect(() => {
-    if (state.screen.mode !== "found" || state.screen.step !== "summary") return;
-    let active = true;
-    Promise.all([getSlotAvailability("pocket"), getSlotAvailability("medium")])
-      .then(([pocket, medium]) => { if (active) { setAvailability({ pocket, medium }); setAvailabilityError(false); } })
-      .catch(() => { if (active) { setAvailability({}); setAvailabilityError(true); } });
-    return () => { active = false; };
-  }, [state.screen]);
+    if ((state.screen.mode === "found" && (screenStep === "summary" || screenStep === "stored")) ||
+        (state.screen.mode === "retrieve" && screenStep === "retrieved")) {
+      void requests.refresh(true).catch(() => { /* Keep the visible connection error. */ });
+    }
+  }, [state.screen.mode, screenStep, requests]);
 
   useEffect(() => {
     const urls = objectUrls;
@@ -278,8 +299,15 @@ function useKioskFlow() {
     if (!state.storageSize) { dispatch({ type: "SET_ERROR", message: "The item needs a storage-size recommendation before confirming. Analyze it again." }); return; }
     confirmInFlight.current = true;
     setBusy(true);
-    confirmationKey.current ??= crypto.randomUUID();
     try {
+      // This is advisory; the reservation endpoint remains the final authority.
+      let current: AllSlotAvailability | null = null;
+      try { current = await requests.refresh(true); } catch { /* Let the backend decide if availability is unreachable. */ }
+      if (current && !current[state.storageSize].can_assign) {
+        dispatch({ type: "NO_SLOTS", size: state.storageSize });
+        return;
+      }
+      confirmationKey.current ??= crypto.randomUUID();
       const assigned = await confirmAndStoreFoundItem(files.current.front, files.current.back, state.foundLocation, analysis, state.storageSize, confirmationKey.current);
       clearImage("front"); clearImage("back");
       files.current = { front: null, back: null };
@@ -437,8 +465,8 @@ function useKioskFlow() {
 type KioskContextValue = ReturnType<typeof useKioskFlow>;
 const KioskContext = createContext<KioskContextValue | null>(null);
 
-export function KioskProvider({ children }: { children: ReactNode }) {
-  const value = useKioskFlow();
+export function KioskProvider({ children, initialAvailability }: { children: ReactNode; initialAvailability: AllSlotAvailability | null }) {
+  const value = useKioskFlow(initialAvailability);
   return <KioskContext.Provider value={value}>{children}</KioskContext.Provider>;
 }
 

@@ -23,7 +23,8 @@ from sauli_pi.communication.backend_client import DeviceApiError, request_json
 from sauli_pi.communication.esp32_serial import EspLink
 from sauli_pi.config import Config, read_credential
 from sauli_pi.hardware.controller import GPIOController
-from sauli_pi.hx711_presence import BENCH_DISABLED_SLOTS, HX711PresenceSession
+from sauli_pi.hx711_presence import (BENCH_DISABLED_SLOTS, HX711PresenceSession,
+                                     slot_behind_door)
 from sauli_pi.hx711_defaults import (MEDIUM_CHANGE_G, POCKET_CHANGE_G,
                                      RESTORE_G, SLOT_THRESHOLDS_G, STABLE_SAMPLES)
 from sauli_pi.weight_diagnostics import WeightDiagnostics
@@ -565,9 +566,11 @@ class HardwareService:
             if (monitor is not None and not monitor.invalid
                     and monitor.boot_id == (self.esp.boot_id or "")
                     and monitor.partial_bench == self._uses_bench_mask(telemetry)):
-                monitor.attach(operation["expected"], telemetry)
+                monitor.attach(operation["expected"], telemetry,
+                               workflow_door=operation["door"])
             else:
-                monitor = self._new_weight_monitor(telemetry, operation["expected"])
+                monitor = self._new_weight_monitor(
+                    telemetry, operation["expected"], workflow_door=operation["door"])
         except ValueError as exc:
             reason = str(exc)
             if self._hx_monitor_error != reason:
@@ -585,7 +588,8 @@ class HardwareService:
         self._changed()
 
     def _new_weight_monitor(self, telemetry: dict,
-                            expected: dict[str, bool] | None = None) -> HX711PresenceSession:
+                            expected: dict[str, bool] | None = None, *,
+                            workflow_door: str | None = None) -> HX711PresenceSession:
         return HX711PresenceSession(
             expected, telemetry,
             threshold_g=float(self.settings.get("hx711_pocket_change_threshold_g", POCKET_CHANGE_G)),
@@ -594,7 +598,8 @@ class HardwareService:
             stable_samples=int(self.settings.get("hx711_stable_telemetry_samples", STABLE_SAMPLES)),
             slot_thresholds_g=self.settings.get("hx711_slot_thresholds_g", SLOT_THRESHOLDS_G),
             boot_id=self.esp.boot_id or "",
-            partial_bench=self._uses_bench_mask(telemetry))
+            partial_bench=self._uses_bench_mask(telemetry),
+            workflow_door=workflow_door)
 
     def _uses_bench_mask(self, telemetry: dict) -> bool:
         return (self.config.unit_code == "SAULI-LSPUSPCC-001"
@@ -661,14 +666,16 @@ class HardwareService:
                     "wrong_removal" if operation["kind"] == "deposit"
                     else "wrong_placement")
         for slot, expected in operation["expected"].items():
-            if slot == assigned or slot not in self._local_present:
+            if (slot == assigned or slot not in self._local_present
+                    or not slot_behind_door(slot, operation["door"])):
                 continue
             present = self._local_present[slot]
             if present != expected:
                 current[slot] = "wrong_placement" if present else "wrong_removal"
         if self._hx_session is not None:
             for slot, state in self._hx_session.slots.items():
-                if state.unexpected_direction and slot in operation["expected"]:
+                if (state.unexpected_direction and slot in operation["expected"]
+                        and slot_behind_door(slot, operation["door"])):
                     current[slot] = ("wrong_placement" if state.unexpected_direction == "increased"
                                      else "wrong_removal")
         # Operator-only demo: an empty alternative slot cannot physically
@@ -678,7 +685,8 @@ class HardwareService:
         if (self.settings.get("sensor_simulation_enabled", False)
                 and operation["kind"] == "retrieval"):
             for slot in self._simulated_wrong_lifts:
-                if slot != assigned and slot in operation["expected"]:
+                if (slot != assigned and slot in operation["expected"]
+                        and slot_behind_door(slot, operation["door"])):
                     current[slot] = "wrong_removal"
         updates = [
             {"slot": slot, "kind": kind, "active": False}
@@ -778,7 +786,8 @@ class HardwareService:
         return copy
 
     async def _observe_local_presence(self, slot: str, present: bool) -> None:
-        if self._local_operation is None or slot not in self._local_operation["expected"]:
+        if (self._local_operation is None or slot not in self._local_operation["expected"]
+                or not slot_behind_door(slot, self._local_operation["door"])):
             return
         self._local_present[slot] = present
         changed = self._recompute_local_security()
@@ -819,6 +828,10 @@ class HardwareService:
                         self._hx_monitor_error = None
                     self._changed()
         if self._weight_monitor is not None and telemetry.get("sensor_mode") == "hx711":
+            if self._local_operation is not None:
+                # Keep passive diagnostics scoped even if attaching workflow
+                # occupancy is temporarily blocked by an unstable sensor.
+                self._weight_monitor.workflow_door = self._local_operation["door"]
             diagnostics_enabled = self._weight_diagnostics.mode != "off"
             before = ({code: {"reference": state.change_reference,
                               "candidate": state.candidate}
@@ -843,7 +856,8 @@ class HardwareService:
         for reading in readings:
             if (isinstance(reading, dict) and reading.get("ready") is True
                     and type(reading.get("present")) is bool
-                    and reading.get("code") in self._local_operation["expected"]):
+                    and reading.get("code") in self._local_operation["expected"]
+                    and slot_behind_door(reading["code"], self._local_operation["door"])):
                 self._local_present[reading["code"]] = reading["present"]
         changed = self._recompute_local_security()
         if changed:
@@ -1023,6 +1037,15 @@ class HardwareService:
         if operation is not None and not (
                 operation.get("locked_on_close") and operation.get("phase") == "fault"):
             door = operation["door"]
+            other = "medium" if door == "pocket" else "pocket"
+            if (kind == f"{other}_door_open"
+                    and operation.get("phase") not in {"fault", "locally_completed", "synced"}):
+                log_event("unauthorized_door_open", authorized_door=door,
+                          opened_door=other, assigned_slot=operation["assigned_slot"])
+                self._abort_workflow("unauthorized_door_open")
+                if self.direct_mode:
+                    self._queue_direct_event(self._direct_event_snapshot())
+                return
             if (kind in {f"{door}_door_open", "workflow_door_opened"}
                     and operation.get("phase") not in {"locally_completed", "synced"}):
                 if operation.get("locked_on_close"):

@@ -5,7 +5,7 @@ from datetime import UTC, datetime
 import math
 import time
 
-from sauli_pi.hx711_presence import BENCH_DISABLED_SLOTS
+from sauli_pi.hx711_presence import BENCH_DISABLED_SLOTS, slot_behind_door
 
 
 class WeightDiagnostics:
@@ -55,10 +55,13 @@ class WeightDiagnostics:
                             abs(state.change_reference - previous["reference"]) >= detector._change_threshold(code))
             if condition != "ready":
                 reason = "sensor_unavailable"
-            elif detector._ignore_frames or detector._post_close_stable_frames == 0:
-                reason = "door_settling_debounce"
+            elif (detector.workflow_door is not None
+                    and not slot_behind_door(code, detector.workflow_door)):
+                reason = "outside_authorized_door_group"
             elif accepted:
                 reason = "stable_threshold_change"
+            elif detector._ignore_frames or detector._post_close_stable_frames == 0:
+                reason = "door_settling_debounce"
             elif state.candidate:
                 reason = "awaiting_stable_samples"
             elif reference_delta is not None and abs(reference_delta) < detector._change_threshold(code):

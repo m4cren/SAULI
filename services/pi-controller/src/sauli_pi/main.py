@@ -17,6 +17,7 @@ VERSION = "0.1.0"
 BROWSER_RENEWAL_SECONDS = 7 * 60 * 60
 STARTUP_HEARTBEAT_ATTEMPTS = 3
 MAX_CONSECUTIVE_HEARTBEAT_FAILURES = 3
+HEARTBEAT_RETRY_SECONDS = 10
 
 
 def enroll(config: Config) -> None:
@@ -108,7 +109,8 @@ def run(config: Config) -> None:
     LOG.info("Kiosk browser started for %s", config.device_code)
 
     while browser.poll() is None:
-        time.sleep(config.heartbeat_seconds)
+        time.sleep(config.heartbeat_seconds if consecutive_failures == 0
+                   else min(config.heartbeat_seconds, HEARTBEAT_RETRY_SECONDS))
         try:
             heartbeat(config, credential)
             consecutive_failures = 0

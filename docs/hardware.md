@@ -10,6 +10,8 @@ See [the installation guide](../instruction.md) for wiring checks, migration ord
 
 Hardware Debug, placement, and retrieval use the same Pi `HX711PresenceSession` detector. Diagnostic logging observes its decisions without changing them. The 12-position map stays intact. P-06, P-08, M-02, and M-04 are intentionally disabled on the reduced bench; they cannot emit weight-change evidence. The other eight positions are monitored, and an unavailable active channel is labeled separately. Logging is off by default. `events` keeps a bounded 30-second in-memory history and writes it to journald when the shared detector accepts an expected or unexpected change, followed by roughly 30 seconds of samples. `trace` additionally writes every live sample and should be used only for short supervised captures. The journal includes calibrated or bench-estimated readings where available; bench estimates are approximate, not per-cell calibrated grams. Existing door, solenoid, and serial events remain in the same journal. Diagnostic records contain no credentials, QR tokens, or personal information.
 
+During an authorized workflow, only sensors behind its selected pocket or medium door can change workflow occupancy or raise item-movement warnings. The other connected sensors remain visible in Hardware Debug and diagnostics; their stable resting references continue to update for a later transaction. Opening the other door is logged as a separate security fault and prevents completion. The authorized slot and its door still require stable post-close sensor verification.
+
 On the Pi, deploy the reviewed commit using the existing repository remote and restart the installed service:
 
 ```bash

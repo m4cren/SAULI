@@ -15,7 +15,7 @@ class Config:
     device_code: str
     unit_code: str
     credential_file: Path
-    heartbeat_seconds: int = 30
+    heartbeat_seconds: int = 60
     browser: str = "chromium"
 
     @classmethod
@@ -27,7 +27,7 @@ class Config:
             device_code=raw["device_code"],
             unit_code=raw["unit_code"],
             credential_file=Path(raw["credential_file"]),
-            heartbeat_seconds=int(raw.get("heartbeat_seconds", 30)),
+            heartbeat_seconds=int(raw.get("heartbeat_seconds", 60)),
             browser=raw.get("browser", "chromium"),
         )
         for url in (config.backend_url, config.frontend_url):

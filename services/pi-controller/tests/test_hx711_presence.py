@@ -173,7 +173,7 @@ def test_pi_diagnostics_and_workflow_share_one_movement_monitor(tmp_path):
     asyncio.run(run())
 
 
-def test_pi_retrieval_waits_out_noisy_m03_baseline_and_keeps_debug_in_sync(tmp_path):
+def test_pi_retrieval_ignores_other_door_m03_baseline_and_keeps_debug_in_sync(tmp_path):
     import asyncio
     from uuid import uuid4
     from test_direct_commands import make_service, command, set_door
@@ -197,8 +197,8 @@ def test_pi_retrieval_waits_out_noisy_m03_baseline_and_keeps_debug_in_sync(tmp_p
         get(noisy, "M-03")["bench_estimated_grams"] = 15.2
         service.esp.last_telemetry = noisy
         service._start_local_operation(payload, {"workflow_id": str(uuid4())})
-        assert service._hx_session is None
-        assert service._hx_monitor_error == "hx711_baseline_unstable"
+        assert service._hx_session is monitor
+        assert service._hx_monitor_error is None
         normal = bench_frame(seq=3)
         await service._observe_local_telemetry(normal)
         assert service._hx_session is monitor
@@ -539,6 +539,210 @@ def test_p07_dip_keeps_retrieval_guidance_blinking_until_real_lift(tmp_path):
         assert service._last_guidance["P-07"] == "OFF"
 
     asyncio.run(run())
+
+
+def test_idle_resting_reference_catches_up_to_logged_p01_plateau():
+    initial = bench_frame()
+    get(initial, "P-01")["bench_estimated_grams"] = 67.684
+    monitor = HX711PresenceSession(None, initial, boot_id="p01", partial_bench=True)
+    for seq in (2, 3, 4):
+        frame = bench_frame(seq=seq)
+        get(frame, "P-01")["bench_estimated_grams"] = 71.244
+        monitor.observe(frame, "p01")
+    assert monitor.slots["P-01"].change_reference == 71.244
+    assert monitor.slots["P-01"].last_direction is None
+
+
+def test_ignored_other_door_change_does_not_follow_into_next_transaction():
+    initial = bench_frame()
+    expected = {code: code == "P-01" for code in CODES}
+    monitor = HX711PresenceSession(expected, initial, boot_id="handoff",
+                                   partial_bench=True, workflow_door="medium")
+    for seq in (2, 3, 4):
+        frame = bench_frame(seq=seq)
+        get(frame, "P-01")["bench_estimated_grams"] = 5.0
+        monitor.observe(frame, "handoff")
+    assert monitor.slots["P-01"].present is True
+    assert monitor.slots["P-01"].candidate is None
+    assert monitor.slots["P-01"].unexpected_direction is None
+    monitor.detach()
+    next_frame = bench_frame(seq=5)
+    get(next_frame, "P-01")["bench_estimated_grams"] = 5.0
+    monitor.attach(expected, next_frame, workflow_door="pocket")
+    for seq in (6, 7):
+        frame = bench_frame(seq=seq)
+        get(frame, "P-01")["bench_estimated_grams"] = 5.0
+        monitor.observe(frame, "handoff")
+    assert monitor.slots["P-01"].present is True
+    assert monitor.slots["P-01"].unexpected_direction is None
+    for seq in (8, 9):
+        monitor.observe(bench_frame(seq=seq), "handoff")
+    assert monitor.slots["P-01"].present is False
+
+
+def test_logged_p01_rise_is_ignored_during_m03_placement(tmp_path):
+    import asyncio
+    from uuid import uuid4
+    from test_direct_commands import make_service, command, set_door
+
+    async def run():
+        service, settings = make_service(tmp_path, str(uuid4()))
+        service.esp.boot_id = "p01-log"
+        initial = bench_frame()
+        get(initial, "P-01")["bench_estimated_grams"] = 67.684
+        await service._observe_local_telemetry(initial)
+        assert service._weight_monitor.slots["P-01"].change_reference == 67.684
+        before_open = bench_frame(seq=2)
+        get(before_open, "P-01")["bench_estimated_grams"] = 71.244
+        service.esp.last_telemetry = before_open
+        payload = command(settings["device_id"], "medium", "deposit")
+        payload["assigned_slot"] = "M-03"
+        next(row for row in payload["expected_slots"] if row["code"] == "P-01")["present"] = True
+        service._start_local_operation(payload, {"workflow_id": str(uuid4())})
+        assert service._hx_session is service._weight_monitor
+        assert service._hx_session.workflow_door == "medium"
+        service.door_workflow.start(payload["id"], "medium", "closed")
+        service.door_workflow.pulsing()
+        service.door_workflow.unlock_activated()
+        set_door(service, "medium", "open")
+        for seq, p01, m03 in ((3, 71.244, 0), (4, 71.244, 0),
+                              (5, 71.703, 0), (6, 71.703, 0),
+                              (7, 71.703, 20), (8, 71.703, 20)):
+            frame = bench_frame(seq=seq)
+            get(frame, "P-01")["bench_estimated_grams"] = p01
+            get(frame, "M-03")["bench_estimated_grams"] = m03
+            await service._observe_local_telemetry(frame)
+            assert service._local_present["P-01"] is True
+            assert "P-01" not in service._local_violations
+        assert service._local_provisional
+        assert service._local_present["M-03"] is True
+        debug_p01 = get(service._simulated_telemetry(copy.deepcopy(frame)), "P-01")
+        assert debug_p01["bench_estimated_grams"] == 71.703
+        assert debug_p01["present"] is True
+        set_door(service, "medium", "closed")
+        for seq in (9, 10, 11, 12):
+            frame = bench_frame(seq=seq)
+            get(frame, "P-01")["bench_estimated_grams"] = 71.703
+            get(frame, "M-03")["bench_estimated_grams"] = 20
+            await service._observe_local_telemetry(frame)
+        evidence, error = service._local_completion_evidence(frame)
+        assert error is None and evidence["verified"]
+        assert evidence["observed_slots"]["P-01"] is True
+        assert evidence["observed_slots"]["M-03"] is True
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("door,operation,other,change", [
+    ("pocket", "deposit", "M-01", 20.0),
+    ("pocket", "retrieval", "M-01", -20.0),
+    ("medium", "deposit", "P-01", 5.0),
+    ("medium", "retrieval", "P-01", -5.0),
+])
+def test_other_closed_door_cannot_change_workflow_occupancy(
+        tmp_path, door, operation, other, change):
+    import asyncio
+    from uuid import uuid4
+    from test_direct_commands import make_service, command, set_door
+
+    async def run():
+        service, settings = make_service(tmp_path, str(uuid4()))
+        service.esp.boot_id = "door-group"
+        initial = bench_frame()
+        service.esp.last_telemetry = initial
+        payload = command(settings["device_id"], door, operation)
+        next(row for row in payload["expected_slots"] if row["code"] == other)["present"] = operation == "retrieval"
+        service._start_local_operation(payload, {"workflow_id": str(uuid4())})
+        service.door_workflow.start(payload["id"], door, "closed")
+        service.door_workflow.pulsing()
+        service.door_workflow.unlock_activated()
+        set_door(service, door, "open")
+        for seq in (2, 3, 4, 5):
+            frame = bench_frame(seq=seq)
+            get(frame, other)["bench_estimated_grams"] = change
+            await service._observe_local_telemetry(frame)
+        assert service._local_present[other] is (operation == "retrieval")
+        assert not service._local_violations
+        assert not service._local_provisional
+        target = payload["assigned_slot"]
+        movement = (5.0 if door == "pocket" else 20.0) * (-1 if operation == "retrieval" else 1)
+        for seq in (6, 7):
+            frame = bench_frame(seq=seq)
+            get(frame, other)["bench_estimated_grams"] = change
+            get(frame, target)["bench_estimated_grams"] = movement
+            await service._observe_local_telemetry(frame)
+        assert service._local_provisional
+        set_door(service, door, "closed")
+        for seq in (8, 9, 10, 11):
+            frame = bench_frame(seq=seq)
+            get(frame, other)["bench_estimated_grams"] = change
+            get(frame, target)["bench_estimated_grams"] = movement
+            await service._observe_local_telemetry(frame)
+        evidence, error = service._local_completion_evidence(frame)
+        assert error is None and evidence["verified"]
+        assert evidence["observed_slots"][other] is (operation == "retrieval")
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("door,wrong,occupied,change,warning", [
+    ("pocket", "P-02", False, 5.0, "wrong_placement"),
+    ("medium", "M-03", True, -20.0, "wrong_removal"),
+])
+def test_wrong_slot_behind_authorized_door_still_warns_and_restores(
+        tmp_path, door, wrong, occupied, change, warning):
+    import asyncio
+    from uuid import uuid4
+    from test_direct_commands import make_service, command, set_door
+
+    async def run():
+        service, settings = make_service(tmp_path, str(uuid4()))
+        service.esp.boot_id = "same-group"
+        service.esp.last_telemetry = bench_frame()
+        payload = command(settings["device_id"], door, "deposit")
+        next(row for row in payload["expected_slots"] if row["code"] == wrong)["present"] = occupied
+        service._start_local_operation(payload, {"workflow_id": str(uuid4())})
+        service.door_workflow.start(payload["id"], door, "closed")
+        service.door_workflow.pulsing()
+        service.door_workflow.unlock_activated()
+        set_door(service, door, "open")
+        for seq in (2, 3, 4, 5):
+            frame = bench_frame(seq=seq)
+            get(frame, wrong)["bench_estimated_grams"] = change
+            await service._observe_local_telemetry(frame)
+        assert service._local_violations == {wrong: warning}
+        for seq in (6, 7):
+            await service._observe_local_telemetry(bench_frame(seq=seq))
+        assert service._local_present[wrong] is occupied
+        assert not service._local_violations
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("door,other", [("pocket", "medium"), ("medium", "pocket")])
+def test_other_door_open_is_separate_security_fault(tmp_path, monkeypatch, door, other):
+    from uuid import uuid4
+    from test_direct_commands import make_service, command, set_door
+    import sauli_pi.hardware_service as hardware_service_module
+
+    events = []
+    monkeypatch.setattr(hardware_service_module, "log_event",
+                        lambda event, **fields: events.append((event, fields)))
+    service, settings = make_service(tmp_path, str(uuid4()))
+    service.esp.last_telemetry = bench_frame()
+    payload = command(settings["device_id"], door, "deposit")
+    service._start_local_operation(payload, {"workflow_id": str(uuid4())})
+    service.door_workflow.start(payload["id"], door, "closed")
+    service.door_workflow.pulsing()
+    service.door_workflow.unlock_activated()
+    set_door(service, door, "open")
+    set_door(service, other, "open")
+    assert service._local_operation["phase"] == "fault"
+    assert service.door_workflow.fault == "unauthorized_door_open"
+    assert service._local_violations == {}
+    assert any(event == "unauthorized_door_open" and fields["opened_door"] == other
+               for event, fields in events)
+    assert service._local_completion_evidence(bench_frame(seq=2))[1] == "LOCAL_WORKFLOW_NOT_CLOSED"
 
 
 def test_category_thresholds_apply_to_wrong_compartment_events():

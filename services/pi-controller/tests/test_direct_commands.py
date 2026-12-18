@@ -435,13 +435,13 @@ def test_local_retrieval_reversal_and_multiple_wrong_slots_clear_independently(
         await service._observe_local_presence("M-01", False)
         assert service._local_violations == {
             "P-01": "wrong_placement", "P-02": "wrong_placement",
-            "M-01": "wrong_removal",
         }
+        assert service._local_present["M-01"] is True
         assert all(sent[-1]["modes"][slot] == "SOS_BLINK"
-                   for slot in ("P-01", "P-02", "M-01"))
+                   for slot in ("P-01", "P-02"))
         await service._observe_local_presence("P-02", False)
         assert "P-02" not in service._local_violations
-        assert set(service._local_violations) == {"P-01", "M-01"}
+        assert set(service._local_violations) == {"P-01"}
         await service._observe_local_presence("M-01", True)
         await service._observe_local_presence("P-01", False)
         assert service._local_violations == {}

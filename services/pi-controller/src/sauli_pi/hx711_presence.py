@@ -16,6 +16,11 @@ from sauli_pi.hx711_defaults import (MEDIUM_CHANGE_G, POCKET_CHANGE_G,
 BENCH_DISABLED_SLOTS = frozenset({"P-06", "P-08", "M-02", "M-04"})
 
 
+def slot_behind_door(code: str, door: str) -> bool:
+    """Whether a mapped HX711 channel is reachable through this door."""
+    return code.startswith("P-") if door == "pocket" else code.startswith("M-")
+
+
 @dataclass
 class SlotChange:
     baseline: float
@@ -45,8 +50,11 @@ class HX711PresenceSession:
                  restore_g: float = RESTORE_G,
                  stable_samples: int = STABLE_SAMPLES, boot_id: str,
                  slot_thresholds_g: dict[str, float] | None = None,
-                 partial_bench: bool = False):
+                 partial_bench: bool = False, workflow_door: str | None = None):
+        if workflow_door not in (None, "pocket", "medium"):
+            raise ValueError("invalid_workflow_door")
         self.boot_id = boot_id
+        self.workflow_door = workflow_door
         self.threshold_g = threshold_g
         self.medium_threshold_g = medium_threshold_g
         self.slot_thresholds_g = dict(slot_thresholds_g or SLOT_THRESHOLDS_G)
@@ -118,8 +126,11 @@ class HX711PresenceSession:
         default = self.threshold_g if code.startswith("P-") else self.medium_threshold_g
         return self.slot_thresholds_g.get(code, default)
 
-    def attach(self, expected: dict[str, bool], telemetry: dict) -> None:
+    def attach(self, expected: dict[str, bool], telemetry: dict, *,
+               workflow_door: str | None = None) -> None:
         """Attach workflow occupancy to the same detector used by diagnostics."""
+        if workflow_door not in (None, "pocket", "medium"):
+            raise ValueError("invalid_workflow_door")
         rows = {row.get("code"): row for row in telemetry.get("slots", [])
                 if isinstance(row, dict)}
         if set(rows) != set(expected) or self.invalid:
@@ -134,6 +145,12 @@ class HX711PresenceSession:
             if not self._healthy(rows[code]) or current is None:
                 continue
             value = float(current)
+            if workflow_door is not None and not slot_behind_door(code, workflow_door):
+                # The other closed door cannot create a workflow movement.
+                # Refresh its reference without treating a stale offset as a
+                # reason to reject the authorized group's session.
+                references[code] = value
+                continue
             if self.last_seq is not None:
                 # The debug monitor already has a resting reference. Do not
                 # rebase it onto one noisy unlock-time sample: when that
@@ -144,6 +161,7 @@ class HX711PresenceSession:
                 references[code] = state.change_reference
             else:
                 references[code] = value
+        self.workflow_door = workflow_door
         for code, state in self.slots.items():
             if code not in references:
                 continue
@@ -167,6 +185,7 @@ class HX711PresenceSession:
 
     def detach(self) -> None:
         """Keep diagnostic movement history without retaining workflow occupancy."""
+        self.workflow_door = None
         for state in self.slots.values():
             state.expected = None
             state.present = None
@@ -176,7 +195,7 @@ class HX711PresenceSession:
         self._post_close_stable_frames = None
 
     def ignore_frames(self, count: int) -> None:
-        """Discard short reed-close vibrations without changing occupancy."""
+        """Discard short reed-edge vibrations without changing occupancy."""
         self._ignore_frames = max(self._ignore_frames, count)
         self._post_close_stable_frames = 0
         for state in self.slots.values():
@@ -217,12 +236,25 @@ class HX711PresenceSession:
                 state.samples = 0
                 continue
             current = float(grams)
-            if abs(current - state.last_reading) > 0.5:
+            if (abs(current - state.last_reading) > 0.5
+                    and (self.workflow_door is None
+                         or slot_behind_door(code, self.workflow_door))):
                 unstable = True
             state.delta = current - state.baseline
             if self._ignore_frames:
                 state.candidate = None
                 state.samples = 0
+                state.last_reading = current
+                continue
+            if (self.workflow_door is not None
+                    and not slot_behind_door(code, self.workflow_door)):
+                # Keep raw readings and a current resting anchor for debug and
+                # the next transaction, but never change workflow occupancy.
+                state.candidate = None
+                state.samples = 0
+                state.unexpected_direction = None
+                state.last_direction = None
+                self._track_resting(state, current, unrestricted=True)
                 state.last_reading = current
                 continue
             threshold = self._change_threshold(code)
@@ -270,19 +302,11 @@ class HX711PresenceSession:
             elif direction is None:
                 state.candidate = None
                 state.samples = 0
-                # A resting baseline follows only tiny consecutive steps near
-                # its current anchor. A larger step freezes it until movement
-                # is confirmed or the reading settles again.
-                if (abs(current - state.last_reading) <= 0.15
-                        and abs(difference) < 1.0):
-                    state.settled_samples += 1
-                    if state.settled_samples >= 2:
-                        state.baseline = current
-                        state.change_reference = current
-                        if state.present is False and state.unexpected_direction is None:
-                            state.empty_reference = current
-                else:
-                    state.settled_samples = 0
+                # An idle monitor can follow a stable subthreshold offset;
+                # active workflow slots retain the tighter 1 g guard so a
+                # gradual lightweight placement is not absorbed.
+                self._track_resting(state, current,
+                                    unrestricted=state.expected is None)
             else:
                 state.settled_samples = 0
                 if state.candidate == direction:
@@ -326,6 +350,20 @@ class HX711PresenceSession:
         elif self._post_close_stable_frames is not None:
             self._post_close_stable_frames = (
                 0 if unstable else self._post_close_stable_frames + 1)
+
+    def _track_resting(self, state: SlotChange, current: float, *,
+                       unrestricted: bool) -> None:
+        difference = abs(current - state.change_reference)
+        if (abs(current - state.last_reading) <= 0.15
+                and (unrestricted or difference < 1.0)):
+            state.settled_samples += 1
+            if state.settled_samples >= 2:
+                state.baseline = current
+                state.change_reference = current
+                if state.present is False and state.unexpected_direction is None:
+                    state.empty_reference = current
+        else:
+            state.settled_samples = 0
 
     def capture_late_ready(self, telemetry: dict) -> list[str]:
         """Recover a boot-tared channel while the door is still closed.
