@@ -74,7 +74,7 @@ class Settings(BaseSettings):
     hardware_direct_devices: dict[str, DirectHardwareEndpoint] = Field(
         default_factory=dict, repr=False
     )
-    hardware_direct_timeout_seconds: float = Field(default=4, gt=0, le=15)
+    hardware_direct_timeout_seconds: float = Field(default=8, gt=0, le=15)
     # Opt-in sensor simulation for supervised registered-kiosk testing only.
     hardware_sensor_simulation_enabled: bool = False
 

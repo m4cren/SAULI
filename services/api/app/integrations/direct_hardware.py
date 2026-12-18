@@ -177,6 +177,11 @@ class DirectHardwareGateway:
                 endpoint.url + path,
                 json=payload,
                 headers={"Authorization": f"Bearer {endpoint.token}"},
+                # Pi may spend up to five seconds establishing a safe HX711
+                # reference. Keep other state reads at their configured
+                # shorter timeout without abandoning an in-flight unlock.
+                timeout=(max(8.0, self.settings.hardware_direct_timeout_seconds)
+                         if path == "/v1/commands" else self.settings.hardware_direct_timeout_seconds),
             )
         except httpx.TransportError as exc:
             raise ServiceError(

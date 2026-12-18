@@ -49,6 +49,7 @@ function useKioskFlow(initialAvailability: AllSlotAvailability | null) {
   const confirmInFlight = useRef(false);
   const placementInFlight = useRef(false);
   const retrievalInFlight = useRef(false);
+  const retryInFlight = useRef(false);
   const decodeInFlight = useRef(false);
   const qrFile = useRef<File | null>(null);
   const objectUrls = useRef<Record<ImageKind, string | null>>({ front: null, back: null, qr: null });
@@ -155,8 +156,9 @@ function useKioskFlow(initialAvailability: AllSlotAvailability | null) {
       if (polling) return;
       polling = true;
       try {
+        const retryingAtStart = retryInFlight.current;
         const workflow = await getHardwareWorkflow(assignment ? { itemId: assignment.item_id } : { sessionId: retrieval!.id });
-        if (!active) return;
+        if (!active || retryingAtStart || retryInFlight.current) return;
         setHardwareOnline(workflow.hardware_online);
         setHardwarePhase(workflow.phase);
         setHardwareDoor(workflow.door);
@@ -379,12 +381,17 @@ function useKioskFlow(initialAvailability: AllSlotAvailability | null) {
   async function retryUnlock() {
     // An explicit Retry click must not silently return because of a stale GET.
     // The backend/Pi still enforce authorization, replay and door interlocks.
-    if (busy || unlockStatus !== "unavailable") return;
+    if (busy || retryInFlight.current || unlockStatus !== "unavailable") return;
     const assignment = state.screen.mode === "found" ? state.assignment : null;
     const retrieval = state.screen.mode === "retrieve" ? state.validatedRetrieval : null;
     if (!assignment && !retrieval) return;
+    retryInFlight.current = true;
     setBusy(true);
     setUnlockError(null);
+    setHardwareError(null);
+    setUnlockStatus("queued");
+    setUnlockCommandStatus(null);
+    setLastUnlock(null);
     try {
       const result = assignment
         ? await requestFoundUnlock(assignment.item_id)
@@ -397,11 +404,12 @@ function useKioskFlow(initialAvailability: AllSlotAvailability | null) {
         setUnlockError(`Unlock was not acknowledged (${result.status}).`);
       }
     } catch (cause) {
+      setUnlockStatus("unavailable");
       const reason = cause instanceof Error ? cause.message : "The door could not be requested. Please ask staff for help.";
       setUnlockError(cause instanceof SauliApiError && cause.code
         ? `${reason} (${cause.code})` : reason);
       dispatch({ type: "SET_ERROR", message: null });
-    } finally { setBusy(false); }
+    } finally { retryInFlight.current = false; setBusy(false); }
   }
 
   async function simulateRetrieval(event: "completion" | "wrong-item" | "item-returned") {

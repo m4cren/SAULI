@@ -109,6 +109,10 @@ def load_hardware(path: Path) -> dict:
     if type(stable) is not int or not 2 <= stable <= 8:
         raise ValueError("Invalid hx711_stable_telemetry_samples")
     value["hx711_stable_telemetry_samples"] = stable
+    baseline_wait = value.get("hx711_baseline_wait_seconds", 5.0)
+    if type(baseline_wait) not in (int, float) or not 1.0 <= baseline_wait <= 5.0:
+        raise ValueError("Invalid hx711_baseline_wait_seconds")
+    value["hx711_baseline_wait_seconds"] = float(baseline_wait)
     overrides = value.get("hx711_slot_thresholds_g", SLOT_THRESHOLDS_G.copy())
     if (not isinstance(overrides, dict) or any(
             code not in PRESENCE_SLOTS or type(amount) not in (float, int)
@@ -188,6 +192,9 @@ class HardwareService:
         self._seen: set[str] = set()
         self._recent_commands: deque[str] = deque(maxlen=256)
         self._command_lock = asyncio.Lock()
+        self._door_command_lock = asyncio.Lock()
+        self._capture_command_lock = asyncio.Lock()
+        self._telemetry_signal = asyncio.Event()
         replay_name = settings.get("direct_replay_file")
         self._replay_file = Path(replay_name) if replay_name else None
         self._command_results: dict[str, dict] = {}
@@ -452,7 +459,26 @@ class HardwareService:
                           "code": "replay_storage_unavailable"}
                 self._command_results[command_id] = result
                 return result
-            result = await self.handle_command(row)
+        # Baseline preparation can take five seconds. Keep replay-file writes
+        # serialized, but let independent capture-light safety commands run.
+        operation_lock = (self._door_command_lock if row.get("action") in
+                          {"pulse_pocket", "pulse_medium"} else self._capture_command_lock)
+        try:
+            async with operation_lock:
+                result = await self.handle_command(row)
+        except asyncio.CancelledError:
+            # Cancellation can occur only at an await before GPIO activation.
+            # Persist a definitive no-actuation result for safe DB recovery.
+            if not (self._last_unlock and self._last_unlock.get("command_id") == command_id
+                    and self._last_unlock.get("activated_at")):
+                async with self._command_lock:
+                    self._command_results[command_id] = {
+                        "id": command_id, "status": "failed", "code": "hx711_baseline_unstable"}
+                    self._save_replay_results()
+                log_event("command_failed", command_id=command_id,
+                          code="hx711_baseline_unstable", reason="request_cancelled_before_activation")
+            raise
+        async with self._command_lock:
             self._command_results[command_id] = result.copy()
             self._save_replay_results()
             return result
@@ -491,7 +517,46 @@ class HardwareService:
             raise ValueError("unlock_grant_claim_mismatch")
         return claims
 
-    def _validate_direct_unlock(self, row: dict, door: str) -> None:
+    def _baseline_issue(self, door: str, assigned_slot: str) -> dict | None:
+        telemetry = self.esp.snapshot().get("telemetry")
+        last = self.esp.last_telemetry or {}
+        monitor = self._weight_monitor
+        age_ms = (round((time.monotonic() - self.esp.last_telemetry_at) * 1000, 1)
+                  if self.esp.last_telemetry_at else None)
+        shared = {"door": door, "assigned_slot": assigned_slot,
+                  "telemetry_seq": last.get("seq"), "telemetry_age_ms": age_ms,
+                  "monitor_seq": monitor.last_seq if monitor else None,
+                  "boot_id_match": bool(monitor and monitor.boot_id == self.esp.boot_id)}
+        if self.esp.boot_id is None or telemetry is None:
+            return {**shared, "slot": assigned_slot, "reason": "telemetry_missing_or_stale",
+                    "code": "hx711_sensor_not_ready"}
+        if (monitor is None or monitor.invalid or monitor.boot_id != self.esp.boot_id
+                or monitor.last_seq != last.get("seq")
+                or monitor.partial_bench != self._uses_bench_mask(last)):
+            return {**shared, "slot": assigned_slot, "reason": "monitor_not_synchronized",
+                    "code": "hx711_baseline_unstable"}
+        rows = {entry.get("code"): entry for entry in last.get("slots", [])
+                if isinstance(entry, dict)}
+        for code in sorted(PRESENCE_SLOTS):
+            if code in BENCH_DISABLED_SLOTS or not slot_behind_door(code, door):
+                continue
+            state = monitor.slots.get(code)
+            reading = rows.get(code)
+            details = {**shared, "slot": code,
+                       "settled_samples": state.settled_samples if state else None,
+                       "required_samples": monitor.stable_samples,
+                       "candidate": state.candidate if state else None,
+                       "reference_delta_g": (round(state.last_reading - state.change_reference, 3)
+                                             if state else None),
+                       "sensor_fault": reading.get("fault") if reading else "missing"}
+            if reading is None or not HX711PresenceSession._healthy(reading) or state is None:
+                return {**details, "reason": "sensor_unready", "code": "hx711_sensor_not_ready"}
+            if state.candidate is not None or state.settled_samples < monitor.stable_samples:
+                return {**details, "reason": "unstable_resting_reference",
+                        "code": "hx711_baseline_unstable"}
+        return None
+
+    def _validate_direct_unlock(self, row: dict, door: str, *, baseline: bool = True) -> None:
         if not self.ready:
             raise ValueError("hardware_not_ready")
         assigned_slot = row.get("assigned_slot")
@@ -503,28 +568,6 @@ class HardwareService:
         # Other slots' database occupancy is monitoring data, not a GPIO gate.
         if assigned_slot in BENCH_DISABLED_SLOTS:
             raise ValueError("hardware_not_ready")
-        # A session-relative reference must exist before physical access.
-        # The signed grant supplies occupancy; the ESP supplies fresh weight.
-        if self.esp.boot_id is None or self.esp.snapshot().get("telemetry") is None:
-            raise ValueError("hx711_sensor_not_ready")
-        telemetry = self.esp.last_telemetry
-        monitor = self._weight_monitor
-        if (monitor is None or monitor.invalid or monitor.boot_id != self.esp.boot_id
-                or monitor.last_seq != telemetry.get("seq")
-                or monitor.partial_bench != self._uses_bench_mask(telemetry)):
-            raise ValueError("hx711_baseline_unstable")
-        # All reachable, enabled slots need a recent quiet reference. An
-        # unavailable peer can create an undetected wrong-compartment move.
-        for code in PRESENCE_SLOTS:
-            if code in BENCH_DISABLED_SLOTS or not slot_behind_door(code, door):
-                continue
-            state = monitor.slots.get(code)
-            reading = next((entry for entry in telemetry.get("slots", [])
-                            if isinstance(entry, dict) and entry.get("code") == code), None)
-            if reading is None or not HX711PresenceSession._healthy(reading):
-                raise ValueError("hx711_sensor_not_ready")
-            if state is None or state.candidate is not None or state.settled_samples < 2:
-                raise ValueError("hx711_baseline_unstable")
         door_state = self.gpio.doors[door].snapshot()
         if door_state["door"] != "closed" or door_state["raw_level"] is None:
             raise ValueError("door_not_closed")
@@ -537,6 +580,42 @@ class HardwareService:
             raise ValueError("door_workflow_busy")
         if self.door_workflow.phase not in {"idle", "completed", "fault"}:
             raise ValueError("door_workflow_busy")
+        if baseline:
+            issue = self._baseline_issue(door, assigned_slot)
+            if issue is not None:
+                raise ValueError(issue["code"])
+
+    async def _wait_for_baseline(self, row: dict, door: str) -> None:
+        timeout = float(self.settings.get("hx711_baseline_wait_seconds", 5.0))
+        deadline = time.monotonic() + timeout
+        previous: tuple | None = None
+        while True:
+            # Recheck physical interlocks and signed authorization on every
+            # wake. A door movement or expiring grant cannot be hidden by a
+            # later stable sensor frame.
+            self._validate_unlock_grant(row, door)
+            self._validate_direct_unlock(row, door, baseline=False)
+            self._telemetry_signal.clear()
+            issue = self._baseline_issue(door, row["assigned_slot"])
+            if issue is None:
+                log_event("hx711_baseline_ready", command_id=str(row["id"]),
+                          assigned_slot=row["assigned_slot"], door=door,
+                          waited_ms=round((timeout - max(0, deadline - time.monotonic())) * 1000, 1))
+                return
+            signature = (issue.get("slot"), issue["reason"], issue.get("settled_samples"),
+                         issue.get("telemetry_seq"))
+            if signature != previous:
+                log_event("hx711_baseline_wait", command_id=str(row["id"]), **issue)
+                previous = signature
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                log_event("hx711_baseline_timeout", command_id=str(row["id"]), **issue,
+                          waited_ms=round(timeout * 1000, 1))
+                raise ValueError(issue["code"])
+            try:
+                await asyncio.wait_for(self._telemetry_signal.wait(), min(remaining, 0.25))
+            except TimeoutError:
+                pass
 
     def _start_local_operation(self, row: dict, claims: dict | None = None) -> None:
         assigned = row["assigned_slot"]
@@ -834,6 +913,7 @@ class HardwareService:
             if self._hx_session is not None:
                 self._hx_session.invalid = True
             self._hx_monitor_error = "hx711_mode_required"
+            self._telemetry_signal.set()
             return
         if (self._local_operation is not None and telemetry.get("sensor_mode") == "hx711"
                 and self._hx_session is None):
@@ -850,6 +930,12 @@ class HardwareService:
                 self._weight_monitor = self._new_weight_monitor(telemetry)
             except ValueError:
                 self._weight_monitor = None
+        if (self._local_operation is None and self._weight_monitor is not None
+                and not self._weight_monitor.invalid
+                and self._weight_monitor.unavailable_slots):
+            recovered = self._weight_monitor.capture_late_ready(telemetry)
+            if recovered:
+                log_event("hx711_monitor_slots_ready", slots=recovered)
         if self._hx_session is not None and self._local_operation is not None:
             # A channel that was still boot-taring at unlock may join the
             # monitor later, but NEVER after the authorized door opens.
@@ -873,6 +959,7 @@ class HardwareService:
                        for code, state in self._weight_monitor.slots.items()}
                       if diagnostics_enabled else {})
             self._weight_monitor.observe(telemetry, self.esp.boot_id)
+            self._telemetry_signal.set()
             if diagnostics_enabled:
                 snapshot = self.esp.snapshot()
                 self._weight_diagnostics.observe(
@@ -1184,10 +1271,15 @@ class HardwareService:
                 # Persisted pre-activation validator rejections. Recovery also
                 # checks matching command, closed reeds and no actuation proof.
                 "pre_activation_hx711_rejections": [
-                    {"id": command_id, "code": result["code"]}
+                    {"id": command_id,
+                     # The installed recovery RPC recognizes this safe,
+                     # pre-activation class without a schema migration.
+                     "code": "hardware_not_ready" if result["code"] == "hx711_baseline_unstable"
+                             else result["code"]}
                     for command_id, result in list(self._command_results.items())[-256:]
                     if result.get("status") == "failed"
-                    and result.get("code") in {"hx711_sensor_not_ready", "sensor_state_mismatch", "hardware_not_ready"}
+                    and result.get("code") in {"hx711_sensor_not_ready", "hx711_baseline_unstable",
+                                               "sensor_state_mismatch", "hardware_not_ready"}
                 ],
                 "local_warning": self._local_warning_snapshot(),
                 "door_workflow": self.door_workflow.snapshot(),
@@ -1327,6 +1419,12 @@ class HardwareService:
             grant_claims = None
             if row.get("transport") == "direct":
                 grant_claims = self._validate_unlock_grant(row, door)
+                self._validate_direct_unlock(row, door, baseline=False)
+            test_channel = self.settings.get("solenoid_led_test_channel")
+            if test_channel is not None and door != test_channel:
+                raise ValueError("test_channel_not_allowed")
+            if grant_claims is not None:
+                await self._wait_for_baseline(row, door)
                 self._validate_direct_unlock(row, door)
             self._last_unlock = {
                 "command_id": command_id, "target_group": door,
@@ -1336,9 +1434,6 @@ class HardwareService:
                 "hold_max_seconds": self.gpio.max_hold_seconds,
                 "last_output_error": None,
             }
-            test_channel = self.settings.get("solenoid_led_test_channel")
-            if test_channel is not None and door != test_channel:
-                raise ValueError("test_channel_not_allowed")
             self.door_workflow.start(
                 command_id, door, self.gpio.doors[door].snapshot()["door"])
             if row.get("transport") == "direct":

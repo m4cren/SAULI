@@ -63,6 +63,7 @@ class HX711PresenceSession:
             raise ValueError("invalid_workflow_door")
         self.boot_id = boot_id
         self.workflow_door = workflow_door
+        self._monitor_only = expected is None
         self.threshold_g = threshold_g
         self.medium_threshold_g = medium_threshold_g
         self.slot_thresholds_g = dict(slot_thresholds_g or SLOT_THRESHOLDS_G)
@@ -499,7 +500,10 @@ class HX711PresenceSession:
         for code in sorted(self.unavailable_slots):
             row = rows.get(code, {})
             if (not self.partial_bench or code not in BENCH_DISABLED_SLOTS) and self._healthy(row):
-                expected = self._expected_unavailable[code]
+                # An idle diagnostic monitor has no authoritative occupancy.
+                # Only an attached workflow may restore its expected state.
+                expected = (self._expected_unavailable[code]
+                            if not self._monitor_only or self.workflow_door is not None else None)
                 reading = float(self._reading(row))
                 self.slots[code] = SlotChange(
                     reading, expected, expected, change_reference=reading,

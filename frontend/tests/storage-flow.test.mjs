@@ -7,6 +7,18 @@ import { isAllowedKioskAction } from "../libs/api/kiosk-actions.ts";
 import { hardwareWorkflowError, isFinalizedPlacement, isFinalizedRetrieval, isResolvedWarning, resolveUnlockStatus, showProvisionalConfirmation } from "../app/kiosk/_hooks/kioskUnlockStatus.ts";
 import { createCaptureLightQueue } from "../app/kiosk/_hooks/captureLightQueue.ts";
 import { homeCapacity } from "../app/kiosk/_hooks/homeCapacity.ts";
+import { describeWorkflow } from "../app/kiosk/_components/workflowPresentation.ts";
+
+test("baseline preparation stays in the locked waiting state and failure offers retry", () => {
+  const waiting = { hardwareOnline: true, hardwareDoor: "closed",
+    hardwarePhase: "awaiting_door_open", localPhase: null, lastUnlock: null,
+    unlockCommandStatus: null, unlockStatus: "queued", hardwareError: null,
+    unlockError: null, assignedPresent: null, expectedPresent: null,
+    locallyCompleted: false, syncPending: false };
+  assert.equal(describeWorkflow(waiting), "preparing");
+  assert.equal(describeWorkflow({ ...waiting, unlockStatus: "unavailable",
+    unlockError: "Sensors need another try" }), "retry");
+});
 
 test("home deposit availability distinguishes full, recovery, and connection failure", () => {
   const pocket = { can_assign: false, available: 0 };

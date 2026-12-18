@@ -34,6 +34,7 @@ def make_service(tmp_path, device_id: str, *, mismatch: bool = False):
         "reed_closed_level": {"pocket": 0, "medium": 0},
         "output_active_high": {name: True for name in GPIOController.OUTPUTS},
         "enable_actuators": True, "output_polarity_verified": True,
+        "hx711_baseline_wait_seconds": 0.02,
     }
     service = HardwareService(config, settings)
     service.gpio = GPIOController(
@@ -369,6 +370,155 @@ def test_logged_unstable_reference_rejects_unlock_until_quiet_samples(
     retry["assigned_slot"] = slot
     retry = rewrite_grant(retry, slot=slot)
     assert asyncio.run(service.execute_direct_command(retry))["status"] == "acked"
+
+
+@pytest.mark.parametrize("door,slot,operation", [
+    ("pocket", "P-07", "retrieval"), ("pocket", "P-02", "retrieval"),
+    ("medium", "M-03", "retrieval"), ("pocket", "P-05", "deposit"),
+    ("medium", "M-01", "deposit")])
+def test_unstable_preunlock_recovers_on_fresh_telemetry_without_duplicate_pulse(
+        tmp_path, monkeypatch, door, slot, operation):
+    device_id = str(uuid4())
+    service, _ = make_service(tmp_path, device_id)
+    service.settings["hx711_baseline_wait_seconds"] = 0.25
+    captured = []
+    monkeypatch.setattr(hardware_service_module, "log_event",
+                        lambda event, **fields: captured.append({"event": event, **fields}))
+    service._weight_monitor.slots[slot].settled_samples = 0
+    payload = command(device_id, door, operation)
+    payload["assigned_slot"] = slot
+    for entry in payload["expected_slots"]:
+        entry["present"] = operation == "retrieval" and entry["code"] == slot
+    payload = rewrite_grant(payload, slot=slot, expected_slots=payload["expected_slots"])
+
+    async def exercise():
+        unlock = asyncio.create_task(service.execute_direct_command(payload))
+        await asyncio.sleep(0.01)
+        assert not unlock.done()
+        assert not service.gpio.outputs[f"{door}_solenoid"]
+        for _ in range(2):
+            frame = copy.deepcopy(service.esp.last_telemetry)
+            frame["seq"] += 1
+            service.esp.last_telemetry = frame
+            service.esp.last_telemetry_at = time.monotonic()
+            await service._observe_local_telemetry(frame)
+            await asyncio.sleep(0.005)
+        result = await unlock
+        assert result["status"] == "acked"
+        assert service.gpio.outputs[f"{door}_solenoid"]
+        assert service._hx_session is service._weight_monitor
+        replay = await service.execute_direct_command(payload)
+        assert replay == result
+        assert sum(event["event"] == "solenoid_hold" and
+                   event.get("state") == "activated" for event in captured) == 1
+
+    asyncio.run(exercise())
+    waits = [event for event in captured if event["event"] == "hx711_baseline_wait"]
+    assert waits and waits[0]["slot"] == slot
+    assert waits[0]["settled_samples"] == 0
+    assert waits[0]["telemetry_age_ms"] is not None
+    assert any(event["event"] == "hx711_baseline_ready" for event in captured)
+
+
+def test_persistent_unstable_baseline_times_out_without_actuation_and_can_retry(tmp_path):
+    device_id = str(uuid4())
+    service, _ = make_service(tmp_path, device_id)
+    service.settings["hx711_baseline_wait_seconds"] = 0.03
+    service._weight_monitor.slots["P-07"].settled_samples = 0
+    payload = command(device_id, "pocket", "retrieval")
+    payload["assigned_slot"] = "P-07"
+    for entry in payload["expected_slots"]:
+        entry["present"] = entry["code"] == "P-07"
+    payload = rewrite_grant(payload, slot="P-07", expected_slots=payload["expected_slots"])
+    result = asyncio.run(service.execute_direct_command(payload))
+    assert result["code"] == "hx711_baseline_unstable"
+    assert not service.gpio.outputs["pocket_solenoid"]
+    assert service._local_operation is None
+    assert service.door_workflow.phase == "idle"
+    assert {"id": payload["id"], "code": "hardware_not_ready"} in (
+        service.snapshot()["pre_activation_hx711_rejections"])
+    for _ in range(2):
+        frame = copy.deepcopy(service.esp.last_telemetry)
+        frame["seq"] += 1
+        service.esp.last_telemetry = frame
+        service._weight_monitor.observe(frame, service.esp.boot_id)
+    retry = command(device_id, "pocket", "retrieval")
+    retry["assigned_slot"] = "P-07"
+    for entry in retry["expected_slots"]:
+        entry["present"] = entry["code"] == "P-07"
+    retry = rewrite_grant(retry, slot="P-07", expected_slots=retry["expected_slots"])
+    assert asyncio.run(service.execute_direct_command(retry))["status"] == "acked"
+
+
+def test_temporarily_unready_sensor_rejoins_idle_monitor_before_unlock(tmp_path):
+    device_id = str(uuid4())
+    service, _ = make_service(tmp_path, device_id)
+    service.settings["hx711_baseline_wait_seconds"] = 0.25
+    slot = next(row for row in service.esp.last_telemetry["slots"]
+                if row["code"] == "P-07")
+    slot["ready"] = False
+    slot["fault"] = "temporarily_unready"
+    service._weight_monitor = service._new_weight_monitor(service.esp.last_telemetry)
+    assert "P-07" in service._weight_monitor.unavailable_slots
+    payload = command(device_id, "pocket", "retrieval")
+    payload["assigned_slot"] = "P-07"
+    for entry in payload["expected_slots"]:
+        entry["present"] = entry["code"] == "P-07"
+    payload = rewrite_grant(payload, slot="P-07", expected_slots=payload["expected_slots"])
+
+    async def exercise():
+        unlock = asyncio.create_task(service.execute_direct_command(payload))
+        await asyncio.sleep(0.005)
+        assert not service.gpio.outputs["pocket_solenoid"]
+        slot["ready"] = True
+        slot["fault"] = None
+        for _ in range(3):
+            frame = copy.deepcopy(service.esp.last_telemetry)
+            frame["seq"] += 1
+            service.esp.last_telemetry = frame
+            service.esp.last_telemetry_at = time.monotonic()
+            await service._observe_local_telemetry(frame)
+            await asyncio.sleep(0.005)
+        assert (await unlock)["status"] == "acked"
+        assert "P-07" in service._weight_monitor.slots
+        assert service._weight_monitor.slots["P-07"].expected is True
+
+    asyncio.run(exercise())
+
+
+def test_second_authorization_cannot_unlock_while_first_waits(tmp_path):
+    device_id = str(uuid4())
+    service, _ = make_service(tmp_path, device_id)
+    service.settings["hx711_baseline_wait_seconds"] = 0.2
+    service._weight_monitor.slots["P-07"].settled_samples = 0
+    first = command(device_id, "pocket", "retrieval")
+    first["assigned_slot"] = "P-07"
+    for entry in first["expected_slots"]:
+        entry["present"] = entry["code"] == "P-07"
+    first = rewrite_grant(first, slot="P-07", expected_slots=first["expected_slots"])
+    second = command(device_id, "pocket", "retrieval")
+    second["assigned_slot"] = "P-07"
+    for entry in second["expected_slots"]:
+        entry["present"] = entry["code"] == "P-07"
+    second = rewrite_grant(second, slot="P-07", expected_slots=second["expected_slots"])
+
+    async def exercise():
+        one = asyncio.create_task(service.execute_direct_command(first))
+        await asyncio.sleep(0.005)
+        two = asyncio.create_task(service.execute_direct_command(second))
+        for _ in range(2):
+            frame = copy.deepcopy(service.esp.last_telemetry)
+            frame["seq"] += 1
+            service.esp.last_telemetry = frame
+            service.esp.last_telemetry_at = time.monotonic()
+            await service._observe_local_telemetry(frame)
+            await asyncio.sleep(0.005)
+        assert (await one)["status"] == "acked"
+        assert (await two)["code"] in {"door_workflow_busy", "hardware_not_ready"}
+
+    asyncio.run(exercise())
+    assert service.gpio.outputs["pocket_solenoid"]
+    assert len([event for event in service.events if event.get("kind") == "output_activated"]) == 1
 
 
 @pytest.mark.parametrize(

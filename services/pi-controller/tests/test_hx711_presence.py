@@ -889,6 +889,7 @@ def test_hardware_threshold_configuration_defaults_and_bounds(tmp_path):
     settings = config(hx711_change_threshold_g=5)  # legacy key must not supersede new defaults
     assert settings["hx711_pocket_change_threshold_g"] == 4.0
     assert settings["hx711_medium_change_threshold_g"] == 15.0
+    assert settings["hx711_baseline_wait_seconds"] == 5.0
     detector = HX711PresenceSession({code: False for code in CODES}, reading(), boot_id="defaults")
     assert detector.threshold_g == settings["hx711_pocket_change_threshold_g"]
     assert detector.medium_threshold_g == settings["hx711_medium_change_threshold_g"]
@@ -909,6 +910,10 @@ def test_hardware_threshold_configuration_defaults_and_bounds(tmp_path):
         config(hx711_slot_thresholds_g={"M-03": 2.9})
     with pytest.raises(ValueError):
         config(hx711_slot_thresholds_g={"P-01": 8.0})
+    with pytest.raises(ValueError):
+        config(hx711_baseline_wait_seconds=0)
+    with pytest.raises(ValueError):
+        config(hx711_baseline_wait_seconds=6)
 
 
 def test_boot_tared_uncalibrated_bench_weight_changes_are_accepted():

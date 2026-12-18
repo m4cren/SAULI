@@ -102,7 +102,12 @@ def test_direct_unlock_uses_authorization_rpc_and_never_command_queue(action):
     assert [name for name, _ in calls] == ["sauli_authorize_workflow_unlock"]
 
 
-def test_definitive_pre_activation_rejection_is_recorded_for_new_authorization():
+@pytest.mark.parametrize("rejection,recorded", [
+    ("sensor_state_mismatch", "sensor_state_mismatch"),
+    ("hx711_baseline_unstable", "hardware_not_ready"),
+])
+def test_definitive_pre_activation_rejection_is_recorded_for_new_authorization(
+        rejection, recorded):
     device_id, unit_id, command_id = (str(uuid4()) for _ in range(3))
     calls = []
     issued_grant = "signed-grant." + "x" * 100
@@ -117,7 +122,7 @@ def test_definitive_pre_activation_rejection_is_recorded_for_new_authorization()
         async def command_from_grant(self, _device, grant, **_context):
             assert grant == issued_grant
             return {"id": command_id, "status": "failed",
-                    "code": "sensor_state_mismatch"}
+                    "code": rejection}
 
     repository = SupabaseKioskRepository(
         None, hardware=Hardware(), hardware_transport="direct")
@@ -132,14 +137,14 @@ def test_definitive_pre_activation_rejection_is_recorded_for_new_authorization()
             }
         assert name == "sauli_record_direct_unlock_result"
         assert params["p_command_id"] == command_id
-        assert params["p_code"] == "sensor_state_mismatch"
+        assert params["p_code"] == recorded
         return True
 
     repository.rpc = rpc
     with pytest.raises(ServiceError) as error:
         asyncio.run(repository.enqueue_workflow_unlock(
             {"id": device_id, "unit_id": unit_id}, item_id=str(uuid4())))
-    assert error.value.code == "SENSOR_STATE_MISMATCH"
+    assert error.value.code == rejection.upper()
     assert error.value.status_code == 409
     assert calls == ["sauli_authorize_workflow_unlock",
                      "sauli_record_direct_unlock_result"]
@@ -443,6 +448,30 @@ def test_direct_command_dispatch_has_no_expiration_field(operation):
         assert len(sent) == 1
         assert "expires_at" not in sent[0]
         assert sent[0]["grant"] == grant
+    finally:
+        asyncio.run(gateway.close())
+
+
+def test_unlock_transport_timeout_covers_bounded_pi_baseline_wait(monkeypatch):
+    gateway, device, _workflow_id, _authorization = _gateway_fixture()
+    observed = []
+
+    class Response:
+        status_code = 200
+
+        def json(self):
+            return {"ok": True}
+
+    async def request(_method, _url, **kwargs):
+        observed.append(kwargs["timeout"])
+        return Response()
+
+    monkeypatch.setattr(gateway._client, "request", request)
+    try:
+        asyncio.run(gateway._request(device["id"], "GET", "/v1/state"))
+        asyncio.run(gateway._request(device["id"], "POST", "/v1/commands", {}))
+        assert observed[0] == gateway.settings.hardware_direct_timeout_seconds
+        assert observed[1] >= 8.0
     finally:
         asyncio.run(gateway.close())
 
@@ -860,12 +889,13 @@ def test_direct_finalization_is_idempotent_after_completion():
 
 
 
-def test_old_hx711_calibration_review_recovers_only_with_authenticated_rejection():
+@pytest.mark.parametrize("rejection", ["hx711_sensor_not_ready", "hardware_not_ready"])
+def test_old_hx711_calibration_review_recovers_only_with_authenticated_rejection(rejection):
     device_id, unit_id, item_id, old_id, new_id = (str(uuid4()) for _ in range(5))
     calls = []
     snapshot = {
         "pre_activation_hx711_rejections": [
-            {"id": old_id, "code": "hx711_sensor_not_ready"}],
+            {"id": old_id, "code": rejection}],
         "door_workflow": {"phase": "idle"},
     }
 

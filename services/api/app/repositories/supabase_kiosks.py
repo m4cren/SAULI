@@ -376,7 +376,8 @@ class SupabaseKioskRepository:
                 recovery_rpc = (
                     "sauli_recover_direct_preactivation_hx711"
                     if any(isinstance(row, dict) and row.get("code") in
-                           {"hx711_sensor_not_ready", "sensor_state_mismatch", "hardware_not_ready"}
+                           {"hx711_sensor_not_ready", "hx711_baseline_unstable",
+                            "sensor_state_mismatch", "hardware_not_ready"}
                            and (authorization.get("error") or row.get("id") == str(authorization.get("command_id")))
                            for row in rejected)
                     else "sauli_recover_direct_unopened_workflow")
@@ -422,7 +423,7 @@ class SupabaseKioskRepository:
                 # validator. Record it as an ordinary no-actuation readiness
                 # failure; do not force an unnecessary operator review.
                 pre_activation_code = ("hardware_not_ready"
-                    if code == "hx711_sensor_not_ready" else code)
+                    if code in {"hx711_sensor_not_ready", "hx711_baseline_unstable"} else code)
                 await self.rpc("sauli_record_direct_unlock_result", {
                     "p_device_id": device["id"],
                     "p_command_id": response.get("id"),
