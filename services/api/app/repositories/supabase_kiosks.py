@@ -178,18 +178,34 @@ class SupabaseKioskRepository:
             return None
         def fetch():
             rows = self.client().table("kiosk_device_credentials")
-            rows = (rows.select("device_id,expires_at").eq("secret_hash", digest(credential))
+            rows = (rows.select(self.IDENTITY_SELECT).eq("secret_hash", digest(credential))
                 .is_("revoked_at", "null").limit(1).execute().data or [])
             if not rows:
                 return None
             expires = rows[0]["expires_at"]
             if expires and datetime.fromisoformat(expires.replace("Z", "+00:00")) <= datetime.now(UTC):
                 return None
-            return self._active_device(rows[0]["device_id"])
+            return self._embedded_active_device(rows[0])
         return await self._read_identity(fetch)
 
+    IDENTITY_SELECT = (
+        "expires_at,device:kiosk_devices!inner("
+        "id,unit_id,device_code,status,revoked_at,controller_version,"
+        "unit:sauli_units!inner(unit_code,status,display_name,campus_name,building_name,location_description))"
+    )
+
+    @staticmethod
+    def _embedded_active_device(identity: dict) -> dict | None:
+        device = identity.get("device")
+        if not isinstance(device, dict) or device.get("status") != "active" or device.get("revoked_at"):
+            return None
+        unit = device.get("unit")
+        if not isinstance(unit, dict) or unit.get("status") != "active":
+            return None
+        return device
+
     def _active_device(self, device_id: str) -> dict | None:
-        rows = (self.client().table("kiosk_devices").select("id,unit_id,device_code,status,revoked_at")
+        rows = (self.client().table("kiosk_devices").select("id,unit_id,device_code,status,revoked_at,controller_version")
             .eq("id", device_id).limit(1).execute().data or [])
         if not rows or rows[0]["status"] != "active" or rows[0]["revoked_at"]:
             return None
@@ -230,11 +246,11 @@ class SupabaseKioskRepository:
             return None
         def fetch():
             rows = (self.client().table("kiosk_browser_sessions")
-                .select("device_id,expires_at").eq("token_hash", digest(token))
+                .select(self.IDENTITY_SELECT).eq("token_hash", digest(token))
                 .is_("revoked_at", "null").limit(1).execute().data or [])
             if not rows or datetime.fromisoformat(rows[0]["expires_at"].replace("Z", "+00:00")) <= datetime.now(UTC):
                 return None
-            return self._active_device(rows[0]["device_id"])
+            return self._embedded_active_device(rows[0])
         return await self._read_identity(fetch)
 
     async def rotate(self, device: dict, credential: str) -> dict:
@@ -251,10 +267,12 @@ class SupabaseKioskRepository:
             "p_device_id": str(device_id), "p_actor": str(admin_id)}))
 
     async def heartbeat(self, device: dict, version: str | None) -> None:
+        changes = {"last_seen_at": datetime.now(UTC).isoformat()}
+        if version is not None and version != device.get("controller_version"):
+            changes["controller_version"] = version
         try:
             await run_in_threadpool(lambda: self.client().table("kiosk_devices")
-                .update({"last_seen_at": datetime.now(UTC).isoformat(),
-                         "controller_version": version}).eq("id", device["id"]).execute())
+                .update(changes).eq("id", device["id"]).execute())
         except (httpx.TransportError, APIError) as exc:
             log.warning("Kiosk heartbeat write unavailable (%s)", type(exc).__name__)
             raise ServiceError("SUPABASE_UNAVAILABLE",

@@ -8,10 +8,16 @@ from fastapi import APIRouter, Depends, Request
 from app.auth.dependencies import get_admin_user
 from app.auth.kiosk import get_kiosk_session
 from app.schemas.auth import UserResponse
-from app.schemas.storage_slots import AvailabilityResponse, SizeClass, StorageSlotImagesResponse, StorageSlotResponse
+from app.schemas.storage_slots import AllAvailabilityResponse, AvailabilityResponse, SizeClass, StorageSlotImagesResponse, StorageSlotResponse
 from app.services.storage_slots import availability, item_images, slot_response
 
 router = APIRouter(prefix="/api/storage-slots", tags=["storage-slots"])
+
+
+@router.get("/availability/all", response_model=AllAvailabilityResponse)
+async def get_all_availability(request: Request, kiosk: Annotated[dict, Depends(get_kiosk_session)]):
+    rows = await request.app.state.items.list_slots(unit_id=UUID(kiosk["unit_id"]))
+    return AllAvailabilityResponse(pocket=availability(rows, "pocket"), medium=availability(rows, "medium"))
 
 
 @router.get("/availability", response_model=AvailabilityResponse)

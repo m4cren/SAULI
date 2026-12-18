@@ -38,3 +38,8 @@ class AvailabilityResponse(StrictModel):
     reserved: int
     occupied: int
     can_assign: bool
+
+
+class AllAvailabilityResponse(StrictModel):
+    pocket: AvailabilityResponse
+    medium: AvailabilityResponse

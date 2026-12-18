@@ -67,6 +67,37 @@ def test_availability_is_size_specific_and_counts_reserved_separately():
     assert (medium.available, medium.can_assign) == (1, True)
 
 
+def test_combined_availability_uses_one_unit_scoped_read_and_excludes_disabled_slots():
+    class Slots:
+        calls = 0
+
+        async def list_slots(self, *, unit_id=None):
+            assert unit_id == TEST_UNIT_ID
+            self.calls += 1
+            return [
+                {"code": "P-01", "size_class": "pocket", "status": "available", "is_active": True},
+                {"code": "P-06", "size_class": "pocket", "status": "available", "is_active": False},
+                {"code": "P-08", "size_class": "pocket", "status": "available", "is_active": False},
+                {"code": "M-01", "size_class": "medium", "status": "reserved", "is_active": True},
+                {"code": "M-03", "size_class": "medium", "status": "occupied", "is_active": True},
+                {"code": "M-02", "size_class": "medium", "status": "available", "is_active": False},
+                {"code": "M-04", "size_class": "medium", "status": "available", "is_active": False},
+            ]
+
+    app = create_app(Settings())
+    app.state.items = Slots()
+    with TestClient(app) as client:
+        combined = client.get("/api/storage-slots/availability/all")
+        assert combined.status_code == 200
+        assert combined.json() == {
+            "pocket": {"size_class": "pocket", "available": 1, "reserved": 0, "occupied": 0, "can_assign": True},
+            "medium": {"size_class": "medium", "available": 0, "reserved": 1, "occupied": 1, "can_assign": False},
+        }
+        assert app.state.items.calls == 1
+        old = client.get("/api/storage-slots/availability?size_class=medium")
+        assert old.status_code == 200 and old.json() == combined.json()["medium"]
+
+
 def test_slot_listing_retries_transient_network_reads_and_keeps_503_on_outage(monkeypatch):
     monkeypatch.setattr("app.repositories.supabase_found_items.time.sleep", lambda _seconds: None)
     slots = [
