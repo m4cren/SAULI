@@ -23,7 +23,9 @@ from app.schemas.search import CandidateBatch, CandidateComparison, QueryAnalysi
 from app.services.analysis import reconcile, safe_analysis, scrub_private
 from app.services.found_items import confirm_item, public_details
 from app.services.images import validate_image
-from app.services.matching import eligible, readable_search_summary, run_search, score
+from app.services.matching import candidate_evidence, eligible, mapped_result, readable_search_summary, run_search, score
+from app.services.sensitive_previews import (PREVIEW_CACHE, claimant_preview,
+                                             pixelated_preview, physical_description)
 
 TEST_UNIT_ID = uuid4()
 
@@ -506,6 +508,93 @@ def test_public_details_allowlist_and_private_image_fallback():
             raise AssertionError("Sensitive document image must not be signed")
     details = asyncio.run(public_details(DetailsRepo(), uuid4())).model_dump()
     assert details["front_image_url"] is None and "analysis_json" not in details
+
+
+def test_sensitive_preview_hides_source_detail_and_public_description_is_allowlisted():
+    from base64 import b64decode
+    source = Image.new("RGB", (720, 480), "blue")
+    # Fine marks represent text. A claimant preview must not retain these pixels.
+    for x in range(0, 720, 2):
+        for y in range(160, 320):
+            source.putpixel((x, y), (0, 0, 0))
+    raw = BytesIO()
+    source.save(raw, "PNG")
+    preview = pixelated_preview(raw.getvalue())
+    assert preview and preview.startswith("data:image/jpeg;base64,")
+    with Image.open(BytesIO(b64decode(preview.split(",", 1)[1]))) as image:
+        assert image.size == (360, 240)
+        # Every 30x30 block represents many source pixels; no original text survives.
+        assert image.getpixel((10, 10)) == image.getpixel((20, 20))
+    description = physical_description({"document_kind": "school ID", "colors": ["blue", "Alice Smith"],
+                                        "condition": "good"})
+    assert "Blue school ID" in description and "good condition" in description
+    assert "Alice" not in description
+
+
+def test_sensitive_details_returns_only_redacted_image_bytes():
+    class DetailsRepo:
+        async def get_item(self, item_id):
+            return {"id": str(item_id), "status": "available", "object_name": "Alice Smith school ID",
+                    "extraction_summary": "Alice Smith 123456789", "category": "Document",
+                    "colors": ["blue"], "visible_markings": ["Alice Smith"], "condition": "good",
+                    "found_location": "Library", "found_at": datetime.now(timezone.utc).isoformat(),
+                    "front_image_path": "private/front.png", "back_image_path": None,
+                    "document_kind": "school ID"}
+        async def download(self, path):
+            assert path == "private/front.png"
+            image = Image.new("RGB", (120, 80), "blue")
+            output = BytesIO()
+            image.save(output, "PNG")
+            return output.getvalue()
+        async def signed_url(self, _path):
+            raise AssertionError("original image must not be signed")
+    details = asyncio.run(public_details(DetailsRepo(), uuid4())).model_dump()
+    assert details["front_image_url"].startswith("data:image/jpeg;base64,")
+    assert details["name"] == "school ID"
+    assert "Alice" not in str(details)
+
+
+def test_sensitive_search_result_excludes_original_identifiers():
+    class Repo:
+        async def signed_url(self, _path):
+            raise AssertionError("original must not be signed")
+    row = {"id": str(uuid4()), "object_name": "Alice Smith school ID",
+           "document_kind": "school ID", "extraction_summary": "Alice Smith 123456789",
+           "colors": ["blue", "Alice Smith"], "visible_markings": ["Alice Smith"],
+           "found_location": "Library", "found_at": datetime.now(timezone.utc).isoformat(),
+           "front_image_path": None, "condition": "good"}
+    candidate = {"id": str(uuid4()), "rank": 1, "rank_score": 86.0,
+                 "matched_attributes": ["Alice Smith"], "differences": ["123456789"],
+                 "explanation": "Alice Smith 123456789", "score_breakdown": {
+                     "ai_similarity": 0.9, "deterministic_features": 0.8,
+                     "location_similarity": 0.7, "time_proximity": 0.6}}
+    assert "Alice" not in str(candidate_evidence(row))
+    result = asyncio.run(mapped_result(Repo(), row, candidate)).model_dump()
+    assert result["name"] == "school ID"
+    assert "Blue school ID" in result["summary"]
+    assert "Alice" not in str(result) and "123456789" not in str(result)
+
+
+def test_sensitive_preview_cache_keeps_only_redacted_output():
+    class Repo:
+        settings = SimpleNamespace(supabase_storage_bucket="test-bucket")
+        calls = 0
+
+        async def download(self, _path):
+            self.calls += 1
+            image = Image.new("RGB", (100, 60), "red")
+            output = BytesIO()
+            image.save(output, "PNG")
+            return output.getvalue()
+
+    PREVIEW_CACHE.clear()
+    repo = Repo()
+    first = asyncio.run(claimant_preview(repo, "private/cache-test.png"))
+    assert asyncio.run(claimant_preview(repo, "private/cache-test.png")) == first
+    assert repo.calls == 1
+    assert len(PREVIEW_CACHE) == 1
+    assert all(value.startswith("data:image/jpeg;base64,") for _, value in PREVIEW_CACHE.values())
+    PREVIEW_CACHE.clear()
 
 
 def test_signed_url_is_short_lived_and_failure_returns_placeholder():

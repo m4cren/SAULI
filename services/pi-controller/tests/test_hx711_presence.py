@@ -1,5 +1,6 @@
 """HX711 migration regression tests: boot tare != empty, only workflow delta counts."""
 import copy
+import csv
 import re
 from pathlib import Path
 
@@ -39,6 +40,85 @@ def test_boot_tared_occupied_retrieval_is_negative_change():
     session.observe(moved, "abc")
     assert get(session.overlay(moved), "P-01")["present"] is False
     assert get(session.overlay(moved), "P-01")["weight_change_g"] == -119
+
+
+def test_m03_logged_closure_vibration_keeps_provisional_removal_but_requires_final_evidence():
+    fixture = Path(__file__).parent / "fixtures" / "m03_retrieval_144635.csv"
+    expected = {code: code == "M-03" for code in CODES}
+    initial = update(reading(sequence=3309), "M-03", 15.583, 3309)
+    session = HX711PresenceSession(expected, initial, boot_id="m03", workflow_door="medium")
+    with fixture.open(newline="", encoding="utf-8") as source:
+        rows = list(csv.DictReader(source))
+    for row in rows:
+        seq = int(row["seq"])
+        frame = update(initial, "M-03", float(row["grams"]), seq)
+        session.observe(frame, "m03")
+        if seq == 3323:
+            assert session.slots["M-03"].present is False
+            assert session.retrieval_removal_verified("M-03", final=True)
+        if seq == 3336:
+            assert session.slots["M-03"].present is False
+            assert session.retrieval_removal_verified("M-03")
+            assert not session.retrieval_removal_verified("M-03", final=True)
+        if seq == 3345:
+            assert session.retrieval_removal_verified("M-03", final=True)
+    for seq in (3346, 3347):
+        session.observe(update(initial, "M-03", 15.5, seq), "m03")
+    assert session.slots["M-03"].present is True
+    assert not session.retrieval_removal_verified("M-03")
+
+
+def test_m03_logged_closure_vibration_does_not_start_pi_buzzer(tmp_path):
+    import asyncio
+    from uuid import uuid4
+    from test_direct_commands import make_service, command, set_door
+
+    async def run():
+        service, settings = make_service(tmp_path, str(uuid4()))
+        async def noop(_message):
+            return None
+        service.esp.send = noop
+        service._weight_monitor = None
+        initial = update(reading(sequence=3309), "M-03", 15.583, 3309)
+        service.esp.last_telemetry = initial
+        payload = command(settings["device_id"], "medium", "retrieval")
+        payload["assigned_slot"] = "M-03"
+        for entry in payload["expected_slots"]:
+            entry["present"] = entry["code"] == "M-03"
+        service._start_local_operation(payload, {"workflow_id": str(uuid4())})
+        service.door_workflow.start(payload["id"], "medium", "closed")
+        service.door_workflow.pulsing()
+        service.door_workflow.unlock_activated()
+        set_door(service, "medium", "open")
+        service._unlock_chime_until = None
+        fixture = Path(__file__).parent / "fixtures" / "m03_retrieval_144635.csv"
+        with fixture.open(newline="", encoding="utf-8") as source:
+            rows = list(csv.DictReader(source))
+        for row in rows:
+            seq = int(row["seq"])
+            if row["phase"] == "door_closed" and service.gpio.doors["medium"].snapshot()["door"] != "closed":
+                set_door(service, "medium", "closed")
+            frame = update(initial, "M-03", float(row["grams"]), seq)
+            service.esp.last_telemetry = frame
+            await service._observe_local_telemetry(frame)
+            if seq == 3336:
+                assert service._local_provisional
+                assert not service._local_violations
+                assert not service.gpio.outputs["buzzer"]
+        assert service._hx_session.retrieval_removal_verified("M-03", final=True)
+
+    asyncio.run(run())
+
+
+def test_sustained_m03_change_below_configured_threshold_is_not_placement():
+    initial = update(reading(), "M-03", -1.058, 1)
+    session = HX711PresenceSession({code: False for code in CODES}, initial, boot_id="m03")
+    for seq in range(2, 12):
+        session.observe(update(initial, "M-03", 12.95, seq), "m03")
+    assert session.slots["M-03"].present is False
+    for seq in (12, 13):
+        session.observe(update(initial, "M-03", 14.599, seq), "m03")
+    assert session.slots["M-03"].present is True
 
 
 def test_placement_and_wrong_compartment_restoration():
@@ -166,6 +246,7 @@ def test_pi_diagnostics_and_workflow_share_one_movement_monitor(tmp_path):
             return None
         service.esp.send = noop
         service.esp.boot_id = "shared"
+        service._weight_monitor = None
         initial = bench_frame()
         service.esp.last_telemetry = initial
         await service._observe_local_telemetry(initial)
@@ -205,6 +286,7 @@ def test_pi_retrieval_ignores_other_door_m03_baseline_and_keeps_debug_in_sync(tm
             return None
         service.esp.send = noop
         service.esp.boot_id = "m03-workflow"
+        service._weight_monitor = None
         initial = bench_frame()
         service.esp.last_telemetry = initial
         await service._observe_local_telemetry(initial)
@@ -331,11 +413,11 @@ def test_pi_direct_workflow_hx711_wrong_compartment_buzzer_and_completion(tmp_pa
         payload = command(device_id, "pocket", "retrieval")
         t = reading()
         service.esp.boot_id = "hx-test"
+        service._weight_monitor = None
         service.esp.last_telemetry = t
         # HX711 never advertises absolute occupancy after tare.
         for row in t["slots"]:
             row["present"] = None
-        service._validate_direct_unlock(payload, "pocket")
         service._start_local_operation(payload, {"workflow_id": str(uuid4())})
         service.door_workflow.start(payload["id"], "pocket", "closed")
         service.door_workflow.pulsing()
@@ -593,16 +675,20 @@ def test_ignored_other_door_change_does_not_follow_into_next_transaction():
     assert monitor.slots["P-01"].candidate is None
     assert monitor.slots["P-01"].unexpected_direction is None
     monitor.detach()
-    next_frame = bench_frame(seq=5)
+    for seq in (5, 6):
+        resting = bench_frame(seq=seq)
+        get(resting, "P-01")["bench_estimated_grams"] = 5.0
+        monitor.observe(resting, "handoff")
+    next_frame = bench_frame(seq=7)
     get(next_frame, "P-01")["bench_estimated_grams"] = 5.0
     monitor.attach(expected, next_frame, workflow_door="pocket")
-    for seq in (6, 7):
+    for seq in (8, 9):
         frame = bench_frame(seq=seq)
         get(frame, "P-01")["bench_estimated_grams"] = 5.0
         monitor.observe(frame, "handoff")
     assert monitor.slots["P-01"].present is True
     assert monitor.slots["P-01"].unexpected_direction is None
-    for seq in (8, 9):
+    for seq in (10, 11):
         monitor.observe(bench_frame(seq=seq), "handoff")
     assert monitor.slots["P-01"].present is False
 
@@ -615,6 +701,7 @@ def test_logged_p01_rise_is_ignored_during_m03_placement(tmp_path):
     async def run():
         service, settings = make_service(tmp_path, str(uuid4()))
         service.esp.boot_id = "p01-log"
+        service._weight_monitor = None
         initial = bench_frame()
         get(initial, "P-01")["bench_estimated_grams"] = 67.684
         await service._observe_local_telemetry(initial)
@@ -903,8 +990,8 @@ def test_pi_bench_medium_weight_change_and_missing_slots_do_not_block_local_evid
         service, _ = make_service(tmp_path, device_id)
         payload = command(device_id, "medium", "deposit")
         service.esp.boot_id = "bench-boot"
+        service._weight_monitor = None
         service.esp.last_telemetry = bench_frame()
-        service._validate_direct_unlock(payload, "medium")
         service._start_local_operation(payload, {"workflow_id": str(uuid4())})
         assert service._hx_session is not None
         assert service._hx_session.only_disabled_slots_missing()
@@ -1176,7 +1263,6 @@ def test_unrelated_occupancy_does_not_block_authorized_door(tmp_path):
     from uuid import uuid4
     from test_direct_commands import make_service, command
     service, settings = make_service(tmp_path, str(uuid4()))
-    service.esp.last_telemetry = bench_frame()
     payload = command(settings["device_id"], "medium")
     next(row for row in payload["expected_slots"] if row["code"] == "P-08")["present"] = True
     service._validate_direct_unlock(payload, "medium")

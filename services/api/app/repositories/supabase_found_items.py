@@ -213,11 +213,16 @@ class SupabaseFoundItemRepository:
             log.warning("Signed image URL unavailable", exc_info=True)
             return None
 
+    async def download(self, path: str) -> bytes:
+        client = self.require()
+        return await run_in_threadpool(
+            lambda: client.storage.from_(self.settings.supabase_storage_bucket).download(path))
+
     async def get_item(self, item_id: UUID) -> dict | None:
         try:
             client = self.require()
             result = await self._read_with_retry(
-                lambda: client.table("found_items").select("id,status,placement_status,generic_name,object_name,extraction_summary,category,colors,visible_markings,condition,found_location,found_at,created_at,front_image_path,back_image_path,document_kind").eq("id", str(item_id)).maybe_single().execute(),
+                lambda: client.table("found_items").select("id,status,placement_status,generic_name,object_name,extraction_summary,category,colors,materials,visible_markings,condition,found_location,found_at,created_at,front_image_path,back_image_path,document_kind").eq("id", str(item_id)).maybe_single().execute(),
                 "item lookup")
             if result is None or not result.data:
                 return None

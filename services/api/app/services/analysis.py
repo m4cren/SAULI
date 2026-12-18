@@ -10,6 +10,7 @@ from app.prompts.view_consistency import VIEW_CONSISTENCY_PROMPT
 from app.schemas.found_items import AnalysisResponse, FoundItemAnalysis, ReconcileRequest, ViewObservation
 from app.schemas.view_consistency import ViewConsistency
 from app.services.images import ImageData
+from app.services.sensitive_previews import COLORS, MATERIALS, physical_description
 
 DOCUMENT_RE = re.compile(r"\b(?:school\s+id|student\s+id|government\s+id|driver'?s\s+licen[cs]e|passport|bank\s+card|identification\s+card|sensitive\s+document)\b", re.IGNORECASE)
 # Dates such as 2026-10-14T06:34:00Z are not contact numbers. Without the
@@ -37,6 +38,9 @@ def safe_analysis(analysis: FoundItemAnalysis) -> FoundItemAnalysis:
     analysis = analysis.model_copy(deep=True)
     if analysis.document_kind != "none":
         kind = analysis.document_kind
+        analysis.colors = [color for color in analysis.colors if color.lower() in COLORS]
+        analysis.material = [material for material in analysis.material
+                             if material.lower() in MATERIALS]
         analysis.generic_name = kind
         analysis.object_name = kind
         analysis.alternative_names = []
@@ -58,7 +62,9 @@ def safe_analysis(analysis: FoundItemAnalysis) -> FoundItemAnalysis:
         analysis.uncertainty_notes = ["Sensitive identifying details withheld."]
         analysis.view_observations = [view.model_copy(update={"notes": [], "damage_observations": [],
             "visible_region": "document side", "image_quality": "assessed"}) for view in analysis.view_observations]
-        analysis.extraction_summary = f"{kind}; sensitive identifying details withheld."
+        analysis.extraction_summary = physical_description({
+            "document_kind": kind, "colors": analysis.colors,
+            "material": analysis.material, "condition": analysis.condition})
         analysis.short_description = analysis.extraction_summary
     else:
         analysis = FoundItemAnalysis.model_validate(scrub_private(analysis.model_dump()))

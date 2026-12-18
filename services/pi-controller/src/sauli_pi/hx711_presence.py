@@ -1,7 +1,7 @@
 """Workflow-scoped HX711 changes. Never infer occupancy from boot-tared zero.
 
 This is independent of door authorization.
-The door can open without HX711 readiness. Only stable weight changes can
+The door unlocks only after HX711 readiness. Only stable weight changes can
 prove item movement, never a zero reading after boot tare. Bench estimates
 are approximate, not sensor-specific calibrated grams.
 """
@@ -135,14 +135,19 @@ class HX711PresenceSession:
         default = self.threshold_g if code.startswith("P-") else self.medium_threshold_g
         return self.slot_thresholds_g.get(code, default)
 
-    def retrieval_removal_verified(self, code: str) -> bool:
-        """Verify removal relative to this session's immutable occupied level."""
+    def retrieval_removal_verified(self, code: str, *, final: bool = False) -> bool:
+        """Keep a confirmed lift latched; demand full evidence after closure."""
         state = self.slots.get(code)
         if (state is None or state.expected is not True or state.present is not False
                 or state.return_settling or state.ambiguous_movement
                 or state.unexpected_direction is not None
-                or state.occupied_reference is None
-                or state.baseline - state.last_reading < self._change_threshold(code)
+                or state.occupied_reference is None):
+            return False
+        if not final:
+            # Occupancy changes only after stable reverse samples. A short
+            # cabinet vibration must not revoke that confirmed movement.
+            return True
+        if (state.baseline - state.last_reading < self._change_threshold(code)
                 or state.occupied_reference - state.last_reading
                 < self._change_threshold(code)):
             return False
@@ -228,6 +233,7 @@ class HX711PresenceSession:
             state.unexpected_direction = None
             state.candidate = None
             state.samples = 0
+            state.settled_samples = 0
         self._post_close_stable_frames = None
 
     def ignore_frames(self, count: int) -> None:

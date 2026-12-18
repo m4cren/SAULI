@@ -10,6 +10,7 @@ from app.core.errors import ServiceError
 from app.prompts.matching import CANDIDATE_BATCH_PROMPT, CANDIDATE_COMPARISON_PROMPT, QUERY_EXTRACTION_PROMPT
 from app.schemas.search import CandidateBatch, CandidateComparison, QueryAnalysis, ScoreBreakdown, SearchRequest, SearchResponse, SearchResult
 from app.services.analysis import contains_sensitive_document, scrub_private
+from app.services.sensitive_previews import claimant_preview, physical_colors, physical_description, public_kind
 
 TOKEN_RE = re.compile(r"[a-z0-9]+")
 ISO_TIMESTAMP_RE = re.compile(
@@ -103,6 +104,11 @@ async def extract_query(gateway, model: str, request: SearchRequest) -> QueryAna
 
 
 def candidate_evidence(row: dict) -> dict:
+    if contains_sensitive_document(row.get("document_kind"), row.get("extraction_summary")):
+        return {"id": row.get("id"), "generic_name": public_kind(row),
+                "object_name": public_kind(row), "category": "Document",
+                "colors": physical_colors(row),
+                "extraction_summary": physical_description(row)}
     return {key: row.get(key) for key in ("id", "generic_name", "object_name", "alternative_names", "category", "subcategory",
             "colors", "materials", "brand", "model_or_variant", "visible_markings", "functional_components", "condition",
             "condition_details", "patterns", "distinctive_features", "short_description", "extraction_summary")}
@@ -150,12 +156,18 @@ async def compare_batch(gateway, model: str, request: SearchRequest, query: Quer
 
 
 async def mapped_result(repo, row: dict, candidate: dict) -> SearchResult:
-    url = None if contains_sensitive_document(row.get("document_kind"), row.get("extraction_summary")) else await repo.signed_url(row.get("front_image_path"))
+    sensitive = contains_sensitive_document(row.get("document_kind"), row.get("extraction_summary"))
+    url = (await claimant_preview(repo, row.get("front_image_path")) if sensitive
+           else await repo.signed_url(row.get("front_image_path")))
     return SearchResult(item_id=UUID(str(row["id"])), match_candidate_id=UUID(str(candidate["id"])),
                         rank=candidate["rank"], rank_score=candidate["rank_score"],
-                        name=row["object_name"], summary=row["extraction_summary"], found_location=row["found_location"],
-                        found_at=parse_date(str(row["found_at"])), front_image_url=url, matched_attributes=candidate["matched_attributes"],
-                        differences=candidate["differences"], explanation=candidate["explanation"], score_breakdown=candidate["score_breakdown"])
+                        name=public_kind(row) if sensitive else row["object_name"],
+                        summary=physical_description(row) if sensitive else row["extraction_summary"], found_location=row["found_location"],
+                        found_at=parse_date(str(row["found_at"])), front_image_url=url,
+                        matched_attributes=[] if sensitive else candidate["matched_attributes"],
+                        differences=[] if sensitive else candidate["differences"],
+                        explanation="Physical features may match. Confirm ownership before retrieval." if sensitive else candidate["explanation"],
+                        score_breakdown=candidate["score_breakdown"])
 
 
 async def replay_search(repo, existing: dict, request: SearchRequest) -> SearchResponse:

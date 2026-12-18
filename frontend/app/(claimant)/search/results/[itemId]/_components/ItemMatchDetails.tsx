@@ -67,6 +67,8 @@ export default function ItemMatchDetails({ itemId }: { itemId: string }) {
             ) : (
               <div role="img" aria-label="No item photo available" className="flex h-full items-center justify-center text-sm text-[#60747a]">No photo available</div>
             )}
+            {item.imageUrl?.startsWith("data:image/jpeg;base64,") && !imageFailed &&
+              <span className="absolute bottom-3 left-3 rounded-lg bg-white/90 px-2 py-1 text-xs font-semibold text-[#075f6c]">Redacted preview</span>}
             <div className="absolute inset-x-3 top-3 flex flex-wrap items-start justify-between gap-2">
               <span className="rounded-xl bg-[#e3f9f6]/95 px-3 py-2 text-sm font-bold text-[#075f6c] shadow-sm">★ {Math.round(item.matchPercent)}% match</span>
               <span className="rounded-xl bg-[#e3f9f6]/95 px-3 py-2 text-sm font-bold text-[#075f6c] shadow-sm">Stored</span>

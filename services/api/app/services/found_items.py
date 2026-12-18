@@ -8,6 +8,7 @@ from app.core.errors import ServiceError
 from app.services.analysis import contains_sensitive_document
 from app.schemas.found_items import ConfirmedItemResponse, FoundItemAnalysis, FoundItemDetailsResponse
 from app.services.images import ImageData
+from app.services.sensitive_previews import claimant_preview, physical_colors, physical_description, public_kind
 
 log = logging.getLogger("sauli.found_items")
 
@@ -100,11 +101,17 @@ async def public_details(repo, item_id: UUID) -> FoundItemDetailsResponse:
     if not row:
         raise ServiceError("ITEM_NOT_FOUND", "This item could not be found.", 404)
     sensitive = contains_sensitive_document(row.get("document_kind"), row.get("extraction_summary"))
-    front_url = None if sensitive else await repo.signed_url(row.get("front_image_path"))
-    back_url = None if sensitive else await repo.signed_url(row.get("back_image_path"))
+    front_url = (await claimant_preview(repo, row.get("front_image_path")) if sensitive
+                 else await repo.signed_url(row.get("front_image_path")))
+    back_url = (await claimant_preview(repo, row.get("back_image_path")) if sensitive
+                else await repo.signed_url(row.get("back_image_path")))
     return FoundItemDetailsResponse(
-        item_id=UUID(str(row["id"])), status=row["status"], name=row["object_name"], summary=row["extraction_summary"],
-        category=row["category"], colors=row["colors"], visible_markings=row["visible_markings"],
+        item_id=UUID(str(row["id"])), status=row["status"],
+        name=public_kind(row) if sensitive else row["object_name"],
+        summary=physical_description(row) if sensitive else row["extraction_summary"],
+        category="Document" if sensitive else row["category"],
+        colors=row["colors"] if not sensitive else physical_colors(row),
+        visible_markings=row["visible_markings"] if not sensitive else [],
         condition=row["condition"], found_location=row["found_location"], found_at=datetime.fromisoformat(str(row["found_at"]).replace("Z", "+00:00")),
         front_image_url=front_url, back_image_url=back_url,
     )

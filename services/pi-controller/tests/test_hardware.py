@@ -89,6 +89,21 @@ def test_serial_write_failure_disconnects_without_stopping_reconnect_loop():
     assert link.snapshot()["error"] == "serial_write_failed"
 
 
+def test_short_uart_write_is_failure_not_a_sent_command():
+    class ShortSerial:
+        def write(self, payload):
+            return len(payload) - 1
+
+        def close(self):
+            pass
+
+    link = EspLink()
+    link.serial = ShortSerial()
+    with pytest.raises(ConnectionError, match="serial write failed"):
+        asyncio.run(link.send({"v": 1, "type": "ping", "seq": 1}))
+    assert link.serial is None and link.error == "serial_write_failed"
+
+
 def test_uart_reads_use_short_timeout_and_keep_partial_frame_decoder(monkeypatch):
     opened = []
 
@@ -135,14 +150,59 @@ def test_led_diagnostics_records_ack_latency_and_bounds_missing_acks(monkeypatch
     assert emitted[-1]["event"] == "led_command_ack"
     for index in range(PENDING_LIMIT + 1):
         diagnostics.sent(f"guidance-{index}", "set_all_lights", 2.0, 2.01)
-    assert len(diagnostics.pending) == PENDING_LIMIT
-    assert any(row.get("reason") == "pending_limit" for row in emitted)
+    assert len(diagnostics.pending) == 1
+    assert any(row["event"] == "led_command_superseded" for row in emitted)
     diagnostics.acknowledge({"type": "ack", "id": {}, "code": []})
-    assert len(diagnostics.pending) == PENDING_LIMIT
+    assert len(diagnostics.pending) == 1
     monkeypatch.setattr("sauli_pi.led_diagnostics.time.monotonic", lambda: 8.0)
     diagnostics.acknowledge({"type": "ack", "id": "missing", "code": "lights_updated"})
     assert not diagnostics.pending
     assert any(row.get("reason") == "ack_timeout" for row in emitted)
+
+
+def test_late_led_ack_is_recorded_as_ack_not_timeout(monkeypatch):
+    emitted = []
+    diagnostics = LedDiagnostics(lambda event, **fields: emitted.append({"event": event, **fields}), True)
+    diagnostics.sent("late", "set_all_lights", 1.0, 1.01)
+    monkeypatch.setattr("sauli_pi.led_diagnostics.time.monotonic", lambda: 6.1)
+    diagnostics.acknowledge({"type": "ack", "id": "late", "code": "lights_updated"})
+    assert emitted[-1]["event"] == "led_command_ack"
+    assert emitted[-1]["late"] is True
+    assert not any(row.get("reason") == "ack_timeout" for row in emitted)
+
+
+def test_led_retry_reuses_id_and_stops_after_ack(tmp_path: Path):
+    config = Config("https://api.example.test", "https://app.example.test", "KIOSK-A",
+                    "SAULI-A", tmp_path / "credential")
+    settings = {"mode": "simulation", "reed_closed_level": {"pocket": 0, "medium": 0},
+                "output_active_high": {name: True for name in GPIOController.DRIVEN_OUTPUTS}}
+    service = HardwareService(config, settings)
+    service.esp.serial = object()
+    sent = []
+
+    async def send(message):
+        sent.append(message)
+
+    service.esp.send = send
+
+    async def exercise():
+        await service._send_door_states()
+        entry = service._led_unacked["set_door_states"]
+        for _ in range(4):
+            entry["next_retry"] = 0
+            await service._retry_led_commands()
+        door_commands = [message for message in sent if message["action"] == "set_door_states"]
+        assert len(door_commands) == 3  # initial send plus two bounded retries
+        assert len({message["id"] for message in door_commands}) == 1
+        await service._send_door_states()
+        newest = service._led_unacked["set_door_states"]
+        assert newest["message"]["id"] != entry["message"]["id"]
+        newest["next_retry"] = time.monotonic() + 100
+        service._led_unacked.pop("set_all_lights", None)
+        await service._retry_led_commands()
+        assert len([message for message in sent if message["action"] == "set_door_states"]) == 4
+
+    asyncio.run(exercise())
 
 
 def test_led_diagnostics_are_off_by_default():

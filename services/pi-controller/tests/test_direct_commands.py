@@ -66,6 +66,10 @@ def make_service(tmp_path, device_id: str, *, mismatch: bool = False):
         "v": 1, "type": "telemetry", "seq": 1,
         "uptime_ms": 100, "sensor_mode": "hx711", "slots": slots,
     }
+    service._weight_monitor = service._new_weight_monitor(service.esp.last_telemetry)
+    for seq in (2, 3):
+        service.esp.last_telemetry["seq"] = seq
+        service._weight_monitor.observe(service.esp.last_telemetry, service.esp.boot_id)
     return service, settings
 
 
@@ -300,7 +304,7 @@ def test_direct_endpoint_rejects_unauthenticated_command(tmp_path):
 @pytest.mark.parametrize("condition", ["mismatch", "missing", "stale", "fault", "hx711_unready"])
 @pytest.mark.parametrize("door", ["pocket", "medium"])
 @pytest.mark.parametrize("operation", ["deposit", "retrieval"])
-def test_direct_unlock_ignores_sensor_telemetry(tmp_path, condition, door, operation):
+def test_direct_unlock_requires_ready_reference_before_solenoid(tmp_path, condition, door, operation):
     device_id = str(uuid4())
     service, _settings = make_service(tmp_path, device_id, mismatch=True)
     if condition == "missing":
@@ -308,19 +312,25 @@ def test_direct_unlock_ignores_sensor_telemetry(tmp_path, condition, door, opera
         service.esp.boot_id = None
         service.esp.serial = None
     elif condition == "stale":
-        service.esp.telemetry_at = (datetime.now(UTC) - timedelta(minutes=5)).isoformat()
+        service.esp.last_telemetry_at = time.monotonic() - 10
     elif condition == "fault":
         service.esp.last_telemetry["slots"][0].update(ready=False, fault="disconnected")
     elif condition == "hx711_unready":
-        service.esp.last_telemetry["sensor_mode"] = "hx711"
+        service.esp.last_telemetry["slots"][0]["tare_ready"] = False
     result = asyncio.run(service.execute_direct_command(command(device_id, door, operation)))
-    assert result["status"] == "acked"
-    assert service.gpio.outputs[f"{door}_solenoid"]
+    if (condition == "mismatch" or
+            (condition in {"fault", "hx711_unready"} and door == "medium")):
+        # HX711 absolute occupancy is never taken from firmware booleans.
+        assert result["status"] == "acked"
+        assert service.gpio.outputs[f"{door}_solenoid"]
+    else:
+        assert result["status"] == "failed"
+        assert not service.gpio.outputs[f"{door}_solenoid"]
     other = "medium" if door == "pocket" else "pocket"
     assert not service.gpio.outputs[f"{other}_solenoid"]
 
 
-def test_missing_monitoring_baseline_does_not_veto_gpio(tmp_path):
+def test_missing_monitoring_baseline_vetoes_gpio(tmp_path):
     device_id = str(uuid4())
     service, _settings = make_service(tmp_path, device_id)
     service.esp.serial = None
@@ -329,10 +339,36 @@ def test_missing_monitoring_baseline_does_not_veto_gpio(tmp_path):
     payload["expected_slots"] = None
     payload = rewrite_grant(payload, expected_slots=None)
     result = asyncio.run(service.execute_direct_command(payload))
-    assert result["status"] == "acked"
-    assert service.gpio.outputs["pocket_solenoid"] is True
-    assert service.snapshot()["hx711_monitor_error"] == "sensor_baseline_incomplete"
-    assert service.snapshot()["local_warning"]["monitoring"] is True
+    assert result == {"id": payload["id"], "status": "failed", "code": "hx711_sensor_not_ready"}
+    assert service.gpio.outputs["pocket_solenoid"] is False
+    assert service._local_operation is None
+
+
+@pytest.mark.parametrize("door,slot,shift", [("medium", "M-03", 6.0),
+                                             ("pocket", "P-02", 2.0)])
+def test_logged_unstable_reference_rejects_unlock_until_quiet_samples(
+        tmp_path, door, slot, shift):
+    device_id = str(uuid4())
+    service, _ = make_service(tmp_path, device_id)
+    payload = command(device_id, door)
+    payload["assigned_slot"] = slot
+    payload = rewrite_grant(payload, slot=slot)
+    telemetry = copy.deepcopy(service.esp.last_telemetry)
+    telemetry["seq"] += 1
+    next(row for row in telemetry["slots"] if row["code"] == slot)["grams"] = shift
+    service.esp.last_telemetry = telemetry
+    service._weight_monitor.observe(telemetry, service.esp.boot_id)
+    result = asyncio.run(service.execute_direct_command(payload))
+    assert result["code"] == "hx711_baseline_unstable"
+    assert not service.gpio.outputs[f"{door}_solenoid"]
+    assert service._local_operation is None
+    for _ in range(2):
+        telemetry["seq"] += 1
+        service._weight_monitor.observe(telemetry, service.esp.boot_id)
+    retry = command(device_id, door)
+    retry["assigned_slot"] = slot
+    retry = rewrite_grant(retry, slot=slot)
+    assert asyncio.run(service.execute_direct_command(retry))["status"] == "acked"
 
 
 @pytest.mark.parametrize(
@@ -500,6 +536,10 @@ def test_correct_close_lowers_gpio_before_post_close_verification(
         for row in service.esp.last_telemetry["slots"]:
             if row["code"] in {"P-06", "P-08", "M-02", "M-04"}:
                 row.update(ready=False, tare_ready=False, fault="disabled", grams=None, present=None)
+        service._weight_monitor = service._new_weight_monitor(service.esp.last_telemetry)
+        for seq in (4, 5):
+            service.esp.last_telemetry["seq"] = seq
+            service._weight_monitor.observe(service.esp.last_telemetry, service.esp.boot_id)
     payload = command(service.settings["device_id"], door, operation)
     if operation == "retrieval":
         next(row for row in service.esp.last_telemetry["slots"]
@@ -685,6 +725,11 @@ def test_solenoid_hold_limit_aborts_safely_and_closed_retry_can_reauthorize(tmp_
     service._abort_workflow("solenoid_hold_timeout")
     assert service.gpio.outputs["pocket_solenoid"] is False
     assert service.door_workflow.fault == "solenoid_hold_timeout"
+    # A retry needs a fresh quiet reference after the aborted transaction.
+    service._weight_monitor.detach()
+    for seq in (4, 5):
+        service.esp.last_telemetry["seq"] = seq
+        service._weight_monitor.observe(service.esp.last_telemetry, service.esp.boot_id)
     retry = command(service.settings["device_id"], "pocket")
     assert asyncio.run(service.execute_direct_command(retry))["status"] == "acked"
     assert service.gpio.outputs["pocket_solenoid"] is True
@@ -1128,7 +1173,7 @@ def test_operator_wrong_lift_empty_slot_warns_and_blocks_until_restored(tmp_path
                and msg["modes"]["P-02"] == "OFF" for msg in sent)
 
 
-def test_hx711_unready_and_uncalibrated_does_not_block_authorized_door(tmp_path):
+def test_hx711_unready_blocks_authorized_door(tmp_path):
     device_id = str(uuid4())
     service, _settings = make_service(tmp_path, device_id)
     readings = service.esp.last_telemetry["slots"]
@@ -1138,18 +1183,11 @@ def test_hx711_unready_and_uncalibrated_does_not_block_authorized_door(tmp_path)
                    grams=None, present=None, fault="not_ready")
     payload = command(device_id, "medium")
     result = asyncio.run(service.execute_direct_command(payload))
-    assert result["status"] == "acked"
-    assert service.gpio.outputs["medium_solenoid"] is True
+    assert result["status"] == "failed"
+    assert service.gpio.outputs["medium_solenoid"] is False
     assert service.gpio.outputs["pocket_solenoid"] is False
     assert service._hx_session is None
-    # Sensor evidence is separate: a door opening cannot create a false
-    # locally verified placement.
-    set_door(service, "medium", "open")
-    set_door(service, "medium", "closed")
-    evidence, reason = service._local_completion_evidence(
-        {**service.esp.last_telemetry, "seq": 2})
-    assert evidence is None
-    assert reason == "SENSOR_DATA_INCOMPLETE"
+    assert service._local_operation is None
 
 
 def test_hx711_unready_door_still_requires_valid_signed_grant_and_closed_reed(tmp_path):

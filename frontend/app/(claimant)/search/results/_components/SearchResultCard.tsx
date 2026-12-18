@@ -27,6 +27,8 @@ export default function SearchResultCard({ item, bestMatch = false }: { item: Se
         ) : (
           <span role="img" aria-label="No item photo available" className="flex h-full items-center justify-center text-center text-[11px] text-[#60747a]">No photo available</span>
         )}
+        {item.imageUrl?.startsWith("data:image/jpeg;base64,") && !imageFailed &&
+          <span className="absolute inset-x-1 bottom-1 rounded bg-white/90 px-1 py-0.5 text-center text-[10px] font-semibold text-[#075f6c]">Redacted preview</span>}
       </div>
       <div className="min-w-0 self-center">
         <div className="flex flex-wrap items-center gap-1.5">

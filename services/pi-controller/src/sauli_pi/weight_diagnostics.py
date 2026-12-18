@@ -88,6 +88,8 @@ class WeightDiagnostics:
                         empty_stable_samples=state.empty_stable_samples if state else 0,
                         retrieval_removal_verified=(detector.retrieval_removal_verified(code)
                                                      if state else False),
+                        retrieval_final_verified=(detector.retrieval_removal_verified(code, final=True)
+                                                  if state else False),
                         return_settling=state.return_settling if state else False,
                         ambiguous_movement=state.ambiguous_movement if state else False,
                         occupancy_transition_reason=state.transition_reason if state else None,

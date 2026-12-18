@@ -33,6 +33,12 @@ class LedDiagnostics:
         if not self.enabled:
             return
         self._expire(finished)
+        # A newer state supersedes an older command of the same kind. Its
+        # missing ACK cannot imply that the current guidance was not applied.
+        for old_id, (old_action, _) in list(self.pending.items()):
+            if old_action == action:
+                self.pending.pop(old_id)
+                self.emit("led_command_superseded", command_id=old_id, action=action)
         if len(self.pending) >= PENDING_LIMIT:
             evicted_id, (evicted_action, _) = self.pending.popitem(last=False)
             self.emit("led_command_failed", command_id=evicted_id,
@@ -46,6 +52,11 @@ class LedDiagnostics:
             fields["active_modes"] = active_modes
         self.emit("led_command_sent", **fields)
 
+    def retry(self, command_id: str, action: str, attempt: int) -> None:
+        if self.enabled:
+            self.emit("led_command_retry", command_id=command_id, action=action,
+                      attempt=attempt)
+
     def send_failed(self, command_id: str, action: str, started: float) -> None:
         if self.enabled:
             self.emit("led_command_failed", command_id=command_id, action=action,
@@ -56,11 +67,12 @@ class LedDiagnostics:
         if not self.enabled:
             return
         now = time.monotonic()
-        self._expire(now)
         command_id = message.get("id")
         if not isinstance(command_id, str):
+            self._expire(now)
             return
         tracked = self.pending.pop(command_id, None)
+        self._expire(now)
         if tracked is None:
             return
         action, started = tracked
@@ -68,4 +80,5 @@ class LedDiagnostics:
         code = code if isinstance(code, str) and code in ACK_CODES else "unknown"
         event = "led_command_ack" if message.get("type") == "ack" else "led_command_failed"
         self.emit(event, command_id=command_id, action=action, code=code,
-                  latency_ms=round((now - started) * 1000, 1))
+                  latency_ms=round((now - started) * 1000, 1),
+                  late=now - started >= ACK_TIMEOUT_SECONDS)

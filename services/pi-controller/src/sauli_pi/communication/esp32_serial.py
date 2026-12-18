@@ -86,7 +86,9 @@ class EspLink:
         payload = encode_frame(message)
         async with self._write_lock:
             try:
-                await asyncio.to_thread(self.serial.write, payload)
+                written = await asyncio.to_thread(self.serial.write, payload)
+                if written != len(payload):
+                    raise OSError("short serial write")
             except Exception:
                 self.close()
                 self.error = "serial_write_failed"
