@@ -51,6 +51,7 @@ Sensor sensors[12];
 Preferences prefs;
 bool lightCommands[12] = {};
 LightMode lightModes[12] = {};
+uint32_t blinkStartedAt[12] = {};
 DoorState pocketDoor = DOOR_UNKNOWN, mediumDoor = DOOR_UNKNOWN;
 uint32_t lastDoorStateAt = 0;
 bool doorStateArmed = false;
@@ -111,7 +112,7 @@ LightMode parseMode(const char *name) {
 
 void updateLights() {
   uint32_t now = millis();
-  uint16_t mask = renderLightMask(lightModes, pocketDoor, mediumDoor, now);
+  uint16_t mask = renderLightMask(lightModes, pocketDoor, mediumDoor, blinkStartedAt, now);
   // Sensor mask uses slot indices, not physical shift-register bit indices.
   // Disabled positions must never display deposit/retrieval guidance.
   for (uint8_t i = 0; i < 12; ++i) {
@@ -143,6 +144,15 @@ const char *doorStateName(DoorState state) {
   if (state == DOOR_OPEN) return "open";
   if (state == DOOR_CLOSED) return "closed";
   return "unknown";
+}
+
+void setLightMode(uint8_t slot, LightMode next, uint32_t now) {
+  // A fresh NORMAL_BLINK command begins visibly ON. Watchdog refreshes that
+  // repeat the same mode leave its phase untouched.
+  if (next == NORMAL_BLINK && lightModes[slot] != NORMAL_BLINK)
+    blinkStartedAt[slot] = now;
+  lightModes[slot] = next;
+  lightCommands[slot] = next != OFF;
 }
 
 void clearLightGroup(bool pocket) {
@@ -355,6 +365,7 @@ void handleLine(const char *line) {
       for (const char *mode : MODE_NAMES) if (strcmp(name, mode) == 0) valid = true;
       if (!valid) { sendReply("error", id, "invalid_modes"); return; }
     }
+    const uint32_t guidanceAt = millis();
     for (int slot = 0; slot < 12; ++slot) {
       LightMode next = parseMode(modes[CODES[slot]] | "OFF");
       if (!doorAllowsSlot(slot, pocketDoor, mediumDoor)) next = OFF;
@@ -362,8 +373,7 @@ void handleLine(const char *line) {
       if (lightModes[slot] != next)
         Serial.printf("[LED] %s: %s -> %s\n", CODES[slot], MODE_NAMES[lightModes[slot]], MODE_NAMES[next]);
 #endif
-      lightModes[slot] = next;
-      lightCommands[slot] = next != OFF;
+      setLightMode(slot, next, guidanceAt);
     }
     lastGuidanceAt = millis(); guidanceArmed = true;
     updateLights(); sendReply("ack", id, "lights_updated"); return;
@@ -398,7 +408,7 @@ void handleLine(const char *line) {
       if (lightModes[i] != next)
         Serial.printf("[LED] %s: %s -> %s\n", CODES[i], MODE_NAMES[lightModes[i]], MODE_NAMES[next]);
 #endif
-      lightModes[i] = next; lightCommands[i] = next != OFF; updateLights();
+      setLightMode(i, next, millis()); updateLights();
       sendReply("ack", id, "light_updated"); return;
     }
     sendReply("error", id, "invalid_mode"); return;

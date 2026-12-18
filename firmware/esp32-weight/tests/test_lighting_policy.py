@@ -21,17 +21,19 @@ def sos_on(elapsed: int) -> bool:
     return False
 
 
-def mode_on(mode: str, now: int) -> bool:
+def mode_on(mode: str, now: int, started: int = 0) -> bool:
     return (mode == "STEADY_ON"
-            or mode == "NORMAL_BLINK" and now % 1300 < 650
+            or mode == "NORMAL_BLINK" and (now - started) % 1300 < 650
             or mode == "SOS_BLINK" and sos_on(now))
 
 
-def render(modes: list[str], pocket: str, medium: str, now: int = 0) -> int:
+def render(modes: list[str], pocket: str, medium: str, now: int = 0,
+           started: list[int] | None = None) -> int:
     mask = 0
+    started = started or [0] * 12
     for slot, mode in enumerate(modes):
         allowed = pocket == "open" if slot < 8 else medium == "open"
-        if allowed and mode_on(mode, now):
+        if allowed and mode_on(mode, now, started[slot]):
             mask |= 1 << BITS[slot]
     return mask & 0x1EFF
 
@@ -66,6 +68,25 @@ def test_normal_and_sos_blinking_remain_door_masked():
     sos = ["SOS_BLINK"] * 12
     assert render(sos, "open", "closed", 0) == 0x00FF
     assert render(sos, "open", "closed", 200) == 0
+
+
+def test_new_normal_blink_starts_on_during_old_global_off_phase_and_refresh_keeps_phase():
+    modes = ["OFF"] * 12
+    modes[4] = "NORMAL_BLINK"  # P-05, enabled in the reduced cabinet.
+    started = [0] * 12
+    started[4] = 800  # The former global blink clock was OFF at 800 ms.
+    assert render(modes, "open", "closed", 800, started) == 1 << 4
+    assert render(modes, "open", "closed", 1449, started) == 1 << 4
+    assert render(modes, "open", "closed", 1450, started) == 0
+    # A repeated guidance command leaves started[4] at 800 ms.
+    assert render(modes, "open", "closed", 2100, started) == 1 << 4
+    assert render(modes, "closed", "closed", 2100, started) == 0
+    source = FIRMWARE.read_text(encoding="utf-8")
+    policy = POLICY.read_text(encoding="utf-8")
+    assert "if (next == NORMAL_BLINK && lightModes[slot] != NORMAL_BLINK)" in source
+    assert "blinkStartedAt[slot] = now;" in source
+    assert "normalBlinkOn(now, startedAt)" in policy
+    assert "renderLightMask(lightModes, pocketDoor, mediumDoor, blinkStartedAt, now)" in source
 
 
 def test_firmware_discards_closed_and_stale_cached_commands():

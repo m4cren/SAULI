@@ -20,10 +20,13 @@ class EspLink:
         self.telemetry_at: str | None = None
         self.boot_id: str | None = None
         self.error: str | None = None
+        self.last_read_had_bytes = False
 
     def connect(self) -> None:
         import serial
-        self.serial = serial.Serial(self.port, self.baud, timeout=0.25,
+        # Framing tolerates partial reads; a short timeout keeps reed commands
+        # from waiting behind an idle 512-byte read for a quarter second.
+        self.serial = serial.Serial(self.port, self.baud, timeout=0.05,
                                     write_timeout=0.25, rtscts=False, xonxoff=False)
         self.decoder = FrameDecoder()
         self.last_seen = 0.0
@@ -33,16 +36,20 @@ class EspLink:
         self.telemetry_at = None
         self.boot_id = None
         self.error = None
+        self.last_read_had_bytes = False
 
     async def read(self) -> list[dict]:
         if self.serial is None:
+            self.last_read_had_bytes = False
             return []
         try:
             data = await asyncio.to_thread(self.serial.read, 512)
         except Exception:
             self.close()
             self.error = "serial_read_failed"
+            self.last_read_had_bytes = False
             return []
+        self.last_read_had_bytes = bool(data)
         messages = self.decoder.feed(data)
         accepted = []
         for message in messages:
@@ -93,6 +100,7 @@ class EspLink:
                 pass
             finally:
                 self.serial = None
+                self.last_read_had_bytes = False
 
     def snapshot(self) -> dict:
         age = time.monotonic() - self.last_seen if self.last_seen else None

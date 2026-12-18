@@ -28,9 +28,13 @@ inline bool sosLightOn(uint32_t elapsed) {
   return false;
 }
 
-inline bool lightModeOn(LightMode mode, uint32_t now) {
+constexpr bool normalBlinkOn(uint32_t now, uint32_t startedAt) {
+  return (now - startedAt) % 1300 < 650;
+}
+
+inline bool lightModeOn(LightMode mode, uint32_t now, uint32_t startedAt) {
   return mode == STEADY_ON ||
-    (mode == NORMAL_BLINK && now % 1300 < 650) ||
+    (mode == NORMAL_BLINK && normalBlinkOn(now, startedAt)) ||
     (mode == SOS_BLINK && sosLightOn(now));
 }
 
@@ -39,10 +43,11 @@ inline bool doorAllowsSlot(uint8_t slot, DoorState pocket, DoorState medium) {
 }
 
 inline uint16_t renderLightMask(const LightMode modes[12], DoorState pocket,
-                                DoorState medium, uint32_t now) {
+                                DoorState medium, const uint32_t blinkStartedAt[12],
+                                uint32_t now) {
   uint16_t mask = 0;
   for (uint8_t slot = 0; slot < 12; ++slot) {
-    if (doorAllowsSlot(slot, pocket, medium) && lightModeOn(modes[slot], now))
+    if (doorAllowsSlot(slot, pocket, medium) && lightModeOn(modes[slot], now, blinkStartedAt[slot]))
       mask |= uint16_t(1) << lightBit(slot);
   }
   return mask & VALID_LIGHT_MASK;
@@ -54,3 +59,6 @@ static_assert(lightBit(8) == 9 && lightBit(11) == 12,
               "Medium light mapping must remain bits 9-12");
 static_assert((VALID_LIGHT_MASK & 0xE100) == 0,
               "Unused shift-register bits 8 and 13-15 must remain zero");
+static_assert(normalBlinkOn(800, 800) && normalBlinkOn(1449, 800) &&
+              !normalBlinkOn(1450, 800) && normalBlinkOn(2100, 800),
+              "New guidance starts ON, then follows the 650/650 ms cycle");

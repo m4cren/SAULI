@@ -91,6 +91,17 @@ def test_wrong_pocket_placement_survives_pressure_release_then_clears_on_removal
     assert session.slots["P-03"].last_direction == "decreased"
 
 
+def test_p05_safety_glasses_replay_keeps_four_gram_safeguard():
+    # Selected stable values from the P-05 field capture. They are ESP bench
+    # estimates, not a known-mass calibration of this compartment.
+    session = _session(set())
+    _observe(session, "P-05", [2.977, 2.954, 2.948, 3.006, 3.309, 3.592,
+                               3.229, 3.427], first_seq=2)
+    assert session.slots["P-05"].present is False
+    _observe(session, "P-05", [6.241, 6.196], first_seq=10)
+    assert session.slots["P-05"].present is True
+
+
 def test_pi_wrong_item_return_clears_warning_and_buzzer_after_single_return(tmp_path):
     from test_direct_commands import make_service, command, set_door
 

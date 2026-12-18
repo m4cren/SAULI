@@ -27,6 +27,7 @@ from sauli_pi.hx711_presence import (BENCH_DISABLED_SLOTS, HX711PresenceSession,
                                      slot_behind_door)
 from sauli_pi.hx711_defaults import (MEDIUM_CHANGE_G, POCKET_CHANGE_G,
                                      RESTORE_G, SLOT_THRESHOLDS_G, STABLE_SAMPLES)
+from sauli_pi.led_diagnostics import LedDiagnostics
 from sauli_pi.weight_diagnostics import WeightDiagnostics
 from sauli_pi.workflows.door import DoorWorkflow
 
@@ -198,7 +199,12 @@ class HardwareService:
         self._last_door_states: dict[str, str] = {}
         self._last_raw_levels: dict[str, int | None] = {}
         self._door_state_dirty = True
+        self._door_state_revision = 0
         self._last_door_state_sent = 0.0
+        led_diagnostics_mode = os.getenv("SAULI_LED_DIAGNOSTICS", "off").lower()
+        if led_diagnostics_mode not in {"off", "events"}:
+            raise ValueError("SAULI_LED_DIAGNOSTICS must be off or events")
+        self._led_diagnostics = LedDiagnostics(log_event, led_diagnostics_mode == "events")
         self._sequence = 0
         self._observed_at: str | None = None
         self._publish_signal = asyncio.Event()
@@ -656,7 +662,12 @@ class HardwareService:
         assigned = operation["assigned_slot"]
         target = operation["target_present"]
         assigned_present = self._local_present.get(assigned)
-        if assigned_present is target:
+        retrieval_verified = (
+            operation["kind"] != "retrieval"
+            or self.settings.get("sensor_simulation_enabled", False)
+            or self._hx_session is None
+            or self._hx_session.retrieval_removal_verified(assigned))
+        if assigned_present is target and retrieval_verified:
             self._local_provisional = True
             self._local_provisional_ever = True
         else:
@@ -915,6 +926,10 @@ class HardwareService:
         self._local_present.update({code: state for code, state in present.items()
                                     if type(state) is bool})
         self._recompute_local_security()
+        if (operation["kind"] == "retrieval"
+                and not self.settings.get("sensor_simulation_enabled", False)
+                and not monitor.retrieval_removal_verified(operation["assigned_slot"])):
+            return None, "RETRIEVAL_REMOVAL_NOT_VERIFIED"
         expected = operation["expected"].copy()
         expected[operation["assigned_slot"]] = operation["target_present"]
         if (any(present[code] != value for code, value in expected.items()
@@ -1173,6 +1188,9 @@ class HardwareService:
             previous = self._last_door_states.get(name)
             if previous != state:
                 self._door_state_dirty = True
+                self._door_state_revision += 1
+                if previous is not None and state in {"open", "closed"}:
+                    self._led_diagnostics.transition(name, previous, state)
             if previous is not None and state != previous and state in {"open", "closed"}:
                 self.event(f"{name}_door_{state}")
                 log_event("reed_transition", door=name, gpio=GPIOController.INPUTS[name],
@@ -1189,16 +1207,32 @@ class HardwareService:
     async def _send_door_states(self) -> None:
         doors = {name: self.gpio.doors[name].snapshot()["door"]
                  for name in ("pocket", "medium")}
-        await self.esp.send({
+        revision = self._door_state_revision
+        was_dirty = self._door_state_dirty
+        await self._send_led_command({
             "v": 1, "type": "command", "id": str(uuid4()),
             "action": "set_door_states", "doors": doors,
         })
-        self._door_state_dirty = False
+        self._door_state_dirty = self._door_state_revision != revision
         self._last_door_state_sent = time.monotonic()
-        if self.direct_mode:
+        if not self._door_state_dirty and (was_dirty or not self._last_esp_connection):
             # ESP firmware discards a closed bank's cached modes. Re-send the
-            # locally computed policy immediately when either reed changes.
+            # policy only after the new door state has gone out on the UART.
             await self._refresh_guidance(force=True)
+
+    async def _send_led_command(self, message: dict) -> None:
+        started = time.monotonic()
+        try:
+            await self.esp.send(message)
+        except ConnectionError:
+            self._led_diagnostics.send_failed(message["id"], message["action"], started)
+            raise
+        if self._led_diagnostics.enabled:
+            self._led_diagnostics.sent(
+                message["id"], message["action"], started, time.monotonic(),
+                doors=message.get("doors"),
+                active_modes={slot: mode for slot, mode in message.get("modes", {}).items()
+                              if mode != "OFF"} if "modes" in message else None)
 
     async def handle_command(self, row: dict) -> dict:
         command_id = str(row.get("id", ""))
@@ -1387,11 +1421,23 @@ class HardwareService:
                             self._changed()
                 await asyncio.sleep(0.25)
                 continue
+            # Door state is a safety gate for guidance. Send a newly debounced
+            # reed state before consuming a potentially long telemetry frame.
+            if self._door_state_dirty:
+                try:
+                    await self._send_door_states()
+                except ConnectionError:
+                    self.event("esp_disconnected")
+                    continue
             messages = await self.esp.read()
             if self.esp.serial is None:
+                if self._led_diagnostics.enabled and self.esp.error == "serial_read_failed":
+                    log_event("led_uart_error", reason="serial_read_failed")
                 self.event("esp_disconnected")
                 continue
             for message in messages:
+                if message["type"] in {"ack", "error"}:
+                    self._led_diagnostics.acknowledge(message)
                 if message["type"] == "hello":
                     self.event("esp_hello")
                     self._door_state_dirty = True
@@ -1444,7 +1490,9 @@ class HardwareService:
                 self.esp.error = "telemetry_stale"
                 self._changed()
             if not messages:
-                await asyncio.sleep(0.05)
+                # A partial telemetry frame is still progressing. Yield to GPIO
+                # tasks without adding 50 ms for every UART fragment.
+                await asyncio.sleep(0 if self.esp.last_read_had_bytes else 0.05)
 
     async def _direct_event_loop(self) -> None:
         """Publish only transaction/security transitions, never routine telemetry."""
@@ -1681,12 +1729,18 @@ class HardwareService:
             modes[slot] = "SOS_BLINK"
         self._set_buzzer((self._backend_buzzer and not self.direct_mode)
                          or bool(self._local_violations))
-        if self.esp.serial is not None and (
+        if self.esp.serial is not None and self._door_state_dirty:
+            try:
+                await self._send_door_states()
+            except ConnectionError:
+                self._last_esp_connection = False
+            return
+        if self.esp.serial is not None and not self._door_state_dirty and (
                 force or modes != self._last_guidance or not self._last_esp_connection or
                 time.monotonic() - self._last_guidance_sent >= 5):
             try:
-                await self.esp.send({"v": 1, "type": "command", "id": str(uuid4()),
-                                     "action": "set_all_lights", "modes": modes})
+                await self._send_led_command({"v": 1, "type": "command", "id": str(uuid4()),
+                                              "action": "set_all_lights", "modes": modes})
                 self._last_guidance = modes.copy()
                 self._last_esp_connection = True
                 self._last_guidance_sent = time.monotonic()

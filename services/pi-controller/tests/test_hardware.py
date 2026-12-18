@@ -3,10 +3,12 @@
 import asyncio
 import json
 import logging
+import sys
 import threading
 import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
@@ -16,6 +18,7 @@ from sauli_pi.communication.backend_client import DeviceApiError
 from sauli_pi.communication.protocol import FrameDecoder, FrameError, encode_frame
 from sauli_pi.config import Config
 from sauli_pi.hardware.controller import DoorInput, GPIOController
+from sauli_pi.led_diagnostics import LedDiagnostics, PENDING_LIMIT
 from sauli_pi.hardware_service import (
     HardwareService,
     configure_logging,
@@ -84,6 +87,71 @@ def test_serial_write_failure_disconnects_without_stopping_reconnect_loop():
     assert link.serial is None
     assert link.snapshot()["connection"] == "offline"
     assert link.snapshot()["error"] == "serial_write_failed"
+
+
+def test_uart_reads_use_short_timeout_and_keep_partial_frame_decoder(monkeypatch):
+    opened = []
+
+    def open_serial(*_args, **kwargs):
+        opened.append(kwargs)
+        return object()
+
+    monkeypatch.setitem(sys.modules, "serial", SimpleNamespace(Serial=open_serial))
+    link = EspLink()
+    link.connect()
+    assert opened[0]["timeout"] == 0.05
+    assert link.decoder.feed(b'{"v":1,"type":') == []
+    assert link.decoder.feed(b'"ack","id":"x"}\n')[0]["type"] == "ack"
+
+
+def test_partial_uart_frames_are_marked_as_progress_without_waiting_for_next_sample():
+    class Frames:
+        chunks = [b'{"v":1,"type":', b'"ack","id":"x"}\n', b'']
+
+        def read(self, _size):
+            return self.chunks.pop(0)
+
+    async def exercise():
+        link = EspLink()
+        link.serial = Frames()
+        assert await link.read() == []
+        assert link.last_read_had_bytes
+        assert (await link.read())[0]["type"] == "ack"
+        assert link.last_read_had_bytes
+        assert await link.read() == []
+        assert not link.last_read_had_bytes
+
+    asyncio.run(exercise())
+
+
+def test_led_diagnostics_records_ack_latency_and_bounds_missing_acks(monkeypatch):
+    emitted = []
+    diagnostics = LedDiagnostics(lambda event, **fields: emitted.append({"event": event, **fields}), True)
+    diagnostics.sent("door-1", "set_door_states", 1.0, 1.01,
+                     doors={"pocket": "open", "medium": "closed"})
+    monkeypatch.setattr("sauli_pi.led_diagnostics.time.monotonic", lambda: 1.08)
+    diagnostics.acknowledge({"type": "ack", "id": "door-1", "code": "door_states_updated"})
+    assert emitted[-1]["latency_ms"] == 80.0
+    assert emitted[-1]["event"] == "led_command_ack"
+    for index in range(PENDING_LIMIT + 1):
+        diagnostics.sent(f"guidance-{index}", "set_all_lights", 2.0, 2.01)
+    assert len(diagnostics.pending) == PENDING_LIMIT
+    assert any(row.get("reason") == "pending_limit" for row in emitted)
+    diagnostics.acknowledge({"type": "ack", "id": {}, "code": []})
+    assert len(diagnostics.pending) == PENDING_LIMIT
+    monkeypatch.setattr("sauli_pi.led_diagnostics.time.monotonic", lambda: 8.0)
+    diagnostics.acknowledge({"type": "ack", "id": "missing", "code": "lights_updated"})
+    assert not diagnostics.pending
+    assert any(row.get("reason") == "ack_timeout" for row in emitted)
+
+
+def test_led_diagnostics_are_off_by_default():
+    emitted = []
+    diagnostics = LedDiagnostics(lambda event, **fields: emitted.append((event, fields)))
+    diagnostics.transition("pocket", "closed", "open")
+    diagnostics.sent("id", "set_all_lights", 1.0, 1.01)
+    diagnostics.acknowledge({"type": "ack", "id": "id", "code": "lights_updated"})
+    assert emitted == [] and not diagnostics.pending
 
 
 def test_stale_telemetry_is_not_displayed_as_current_sensor_data():
@@ -170,6 +238,101 @@ def test_pi_sends_both_reed_states_to_esp_over_existing_uart(tmp_path: Path):
     assert sent[0]["action"] == "set_door_states"
     assert sent[0]["doors"] == {"pocket": "closed", "medium": "open"}
     assert service._door_state_dirty is False
+
+
+def test_debounced_door_command_precedes_guidance_and_logs_ack(
+        monkeypatch, tmp_path: Path, hardware_caplog):
+    monkeypatch.setenv("SAULI_LED_DIAGNOSTICS", "events")
+    config = Config("https://api.example.test", "https://app.example.test", "KIOSK-A",
+                    "SAULI-A", tmp_path / "credential")
+    settings = {"mode": "simulation", "reed_closed_level": {"pocket": 0, "medium": 0},
+                "output_active_high": {name: True for name in GPIOController.DRIVEN_OUTPUTS}}
+    service = HardwareService(config, settings)
+    service.gpio.open()
+    service.record_door_changes()
+    service.gpio.set_simulated_door("pocket", 0)
+    service.gpio.doors["pocket"].update(0, now=time.monotonic() + 0.1)
+    service.record_door_changes()
+    service.esp.serial = object()
+    sent = []
+
+    async def send(message):
+        sent.append(message)
+
+    service.esp.send = send
+    modes = {**{f"P-{n:02d}": "OFF" for n in range(1, 9)},
+             **{f"M-{n:02d}": "OFF" for n in range(1, 5)}}
+    modes["M-01"] = "NORMAL_BLINK"
+
+    async def exercise():
+        await service._apply_guidance({"modes": modes})
+        assert [row["action"] for row in sent] == ["set_door_states", "set_all_lights"]
+        await service._apply_guidance({"modes": modes})
+        assert len(sent) == 2
+
+    asyncio.run(exercise())
+    service._led_diagnostics.acknowledge({"type": "ack", "id": sent[0]["id"],
+                                          "code": "door_states_updated"})
+    service._led_diagnostics.acknowledge({"type": "ack", "id": sent[1]["id"],
+                                          "code": "lights_updated"})
+    events = hardware_log_events(hardware_caplog)
+    assert any(row["event"] == "led_door_debounced" and row["door"] == "pocket"
+               for row in events)
+    assert [row["action"] for row in events if row["event"] == "led_command_sent"] == [
+        "set_door_states", "set_all_lights"]
+    assert len([row for row in events if row["event"] == "led_command_ack"]) == 2
+
+
+def test_door_change_during_uart_write_is_not_lost(tmp_path: Path):
+    config = Config("https://api.example.test", "https://app.example.test", "KIOSK-A",
+                    "SAULI-A", tmp_path / "credential")
+    settings = {"mode": "simulation", "reed_closed_level": {"pocket": 0, "medium": 0},
+                "output_active_high": {name: True for name in GPIOController.DRIVEN_OUTPUTS}}
+    service = HardwareService(config, settings)
+    service.gpio.open()
+    service.record_door_changes()
+    service.esp.serial = object()
+    sent = []
+
+    async def send(message):
+        sent.append(message)
+        if message["action"] == "set_door_states" and len(sent) == 1:
+            service.gpio.set_simulated_door("pocket", 0)
+            service.gpio.doors["pocket"].update(0, now=time.monotonic() + 0.1)
+            service.record_door_changes()
+
+    service.esp.send = send
+
+    async def exercise():
+        await service._send_door_states()
+        assert service._door_state_dirty
+        assert [row["action"] for row in sent] == ["set_door_states"]
+        await service._send_door_states()
+        assert not service._door_state_dirty
+
+    asyncio.run(exercise())
+    assert sent[1]["doors"]["pocket"] == "closed"
+    assert sent[2]["action"] == "set_all_lights"
+
+
+def test_led_serial_failure_is_logged_without_clearing_pending_door_state(
+        monkeypatch, tmp_path: Path, hardware_caplog):
+    monkeypatch.setenv("SAULI_LED_DIAGNOSTICS", "events")
+    config = Config("https://api.example.test", "https://app.example.test", "KIOSK-A",
+                    "SAULI-A", tmp_path / "credential")
+    settings = {"mode": "simulation", "reed_closed_level": {"pocket": 0, "medium": 0},
+                "output_active_high": {name: True for name in GPIOController.DRIVEN_OUTPUTS}}
+    service = HardwareService(config, settings)
+    service.esp.serial = object()
+
+    async def broken_send(_message):
+        raise ConnectionError("serial write failed")
+
+    service.esp.send = broken_send
+    asyncio.run(service._refresh_guidance(force=True))
+    assert service._door_state_dirty
+    assert any(row["event"] == "led_command_failed" and row.get("reason") == "serial_write_failed"
+               for row in hardware_log_events(hardware_caplog))
 
 
 def test_simulated_gpio_holds_one_solenoid_until_explicit_release():

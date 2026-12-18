@@ -17,6 +17,12 @@ UART frames are newline-delimited JSON, version `v:1`, max 4096 bytes. The ESP s
 
 Compartment LEDs are driven only through the SN74HC595 chain (DATA GPIO1, CLOCK GPIO2, LATCH GPIO21) and AO3400A low-side MOSFETs, with LED positive connected directly to 5 V. The fixed mapping is bits 0-7 for P-01..P-08 and bits 9-12 for M-01..M-04; bits 8 and 13-15 are always zero. A closed pocket reed masks bits 0-7, a closed medium reed masks bits 9-12, and each bank is independent. Closing or losing a reed state also discards that bank's cached modes, so reopening cannot resurrect an old command. The removed AO4407A + 2N2222 bank gates were Raspberry Pi BCM16/20 outputs, not ESP32 pins; the Pi service no longer claims them and leaves them high-impedance. No physical polarity or installed hardware behavior has been verified by repository tests.
 
+Each newly enabled `NORMAL_BLINK` compartment begins with an immediate ON
+pulse and then alternates 650 ms ON / 650 ms OFF. Repeated `set_all_lights`
+watchdog refreshes with the same mode retain the original phase. This firmware
+change requires reflashing the ESP32; Pi-only updates cannot change the old
+global blink timing.
+
 The HX711 reader waits for **all enabled channels** to signal ready before one shared 25-pulse train (24 data bits plus channel A gain 128). It keeps clock LOW between reads. If any enabled module is absent or unready, the group pauses and eventually reports `not_ready`. Inspect all raw/ready values during bench bring-up; validate load cells and shared clock before enabling a live door workflow. Do not trust item-change thresholds until each load cell has been mechanically tested and calibrated with a known weight.
 
 ## HX711-only firmware

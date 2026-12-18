@@ -12,6 +12,8 @@ Hardware Debug, placement, and retrieval use the same Pi `HX711PresenceSession` 
 
 During an authorized workflow, only sensors behind its selected pocket or medium door can change workflow occupancy or raise item-movement warnings. The other connected sensors remain visible in Hardware Debug and diagnostics; their stable resting references continue to update for a later transaction. Opening the other door is logged as a separate security fault and prevents completion. The authorized slot and its door still require stable post-close sensor verification.
 
+Each authorized session uses a fresh healthy resting reading and the database's expected occupancy. Its session baseline stays fixed while the door is in use. Retrieval accepts a stable negative change from that baseline and checks the last trusted occupied resting level to reject pressure release. A previously verified empty level adds evidence when available; a first retrieval after a controller restart does not require one. Post-close telemetry must independently confirm the removal. An interrupted session without durable completion, or movement that remains ambiguous, is sent for reconciliation instead of being completed automatically. Diagnostics record `empty_reference_g`, `occupied_reference_g`, `occupancy_transition_reason`, and `violation_clearing_reason`. The P-02 field replay confirms that the 71.651 g pressure release cannot verify removal; the later near-zero reading can.
+
 On the Pi, deploy the reviewed commit using the existing repository remote and restart the installed service:
 
 ```bash
@@ -47,3 +49,48 @@ sudo systemctl show sauli-pi-hardware.service -p Environment
 The last command should show `SAULI_HX711_DIAGNOSTICS=off` from the installed unit. A restart resets the in-memory history; reproduce only after the service is running again. Share the exported log around the event for analysis.
 
 For the temporary December 2026 reduced-capacity HX711 build, see [the eight-sensor rollout](reduced-capacity-rollout.md). Four slots are physically isolated and marked out of service; all 12 remain mapped.
+
+## P-05 lightweight-item and LED timing checks
+
+The December 18 P-05 safety-glasses capture shows sustained 2.95-3.59 g
+changes rejected by the 4 g pocket threshold; moving the glasses toward the
+center produced a confirmed 6.241 g change. The capture has `calibrated_g=null`,
+so these are bench estimates, not verified grams. Keep the current thresholds,
+two-sample stability check, and empty per-slot override map while testing.
+
+With no active workflow, inspect the P-05 tray for chassis contact, off-center
+support, cable strain, and load paths that bypass its cell. Use a known mass
+to check unloaded noise and the front, center, back, and corners of P-05, then
+repeat on every active compartment. Calibrate each cell with a known mass only
+after its mechanics are stable. Repeat the actual lightweight item at each
+location with doors open and closed and neighboring shelves loaded. Record raw
+counts, calibrated grams, baseline, maximum idle noise, and the smallest
+stable item change. If the edge response remains below 4 g, correct the
+tray/load path and retest before considering an evidence-backed P-05-only
+override. Do not infer item absence from the current bench estimate.
+
+`SAULI_LED_DIAGNOSTICS=events` enables bounded Pi-to-ESP LED timing records in
+the systemd journal. It is off by default. Records include debounced reed
+transitions, door-state and guidance transmissions, ESP acknowledgments,
+write/ack latency, serial write failures, and missing-ack timeouts. The Pi
+sends a changed door state before its guidance command. The ESP firmware starts
+new NORMAL_BLINK guidance in its ON phase; repeat watchdog refreshes keep the
+existing 650 ms ON / 650 ms OFF phase. That LED behavior requires flashing the
+updated eight-sensor firmware; the Pi diagnostics and UART ordering change do
+not require a reflash.
+
+```bash
+sudo install -d -m 0755 /etc/systemd/system/sauli-pi-hardware.service.d
+printf '[Service]\nEnvironment=SAULI_LED_DIAGNOSTICS=events\n' | sudo tee /etc/systemd/system/sauli-pi-hardware.service.d/led-diagnostics.conf
+sudo systemctl daemon-reload
+sudo systemctl restart sauli-pi-hardware.service
+sudo journalctl -u sauli-pi-hardware.service -f -o short-iso
+```
+
+After a short supervised capture, disable the extra records:
+
+```bash
+sudo rm -f /etc/systemd/system/sauli-pi-hardware.service.d/led-diagnostics.conf
+sudo systemctl daemon-reload
+sudo systemctl restart sauli-pi-hardware.service
+```

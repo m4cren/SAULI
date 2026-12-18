@@ -34,6 +34,12 @@ def test_unexpected_change_captures_all_active_slots_with_bounded_history(slot):
                for e in events)
     assert any(e["event"] == "hx711_capture_sample" and e["period"] == "before"
                and any(item["slot"] == slot for item in e["slots"]) for e in events)
+    decision = next(e for e in events if e["event"] == "hx711_weight_decision"
+                    and e.get("slot") == slot and e["decision"] == "accepted")
+    assert decision["empty_reference_g"] == 0.0
+    assert decision["occupied_reference_g"] == 20.0
+    assert decision["occupancy_transition_reason"] == "placement_confirmed"
+    assert decision["violation_clearing_reason"] is None
     assert set(detector.slots) == set(ACTIVE)
     assert not any(e.get("slot") in DISABLED and e["event"] == "hx711_weight_decision"
                    for e in events)
@@ -116,3 +122,31 @@ def test_closed_other_door_stays_in_diagnostics_without_weight_event():
                and item["reason"] == "outside_authorized_door_group"
                for e in events if e["event"] == "hx711_capture_sample"
                for item in e["slots"])
+
+
+def test_violation_correction_logs_references_and_clearing_reason():
+    events = []
+    diagnostics = WeightDiagnostics(
+        lambda event, **fields: events.append({"event": event, **fields}), "events")
+    initial = bench_frame()
+    get(initial, "P-02")["bench_estimated_grams"] = 89.087
+    detector = HX711PresenceSession(
+        {code: code == "P-02" for code in CODES}, initial,
+        boot_id="p02", partial_bench=True)
+    detector.slots["P-02"].empty_reference = -0.225
+    for seq, grams in ((2, 98.484), (3, 98.484), (4, -0.191), (5, -0.191)):
+        frame = bench_frame(seq=seq)
+        get(frame, "P-02")["bench_estimated_grams"] = grams
+        before = {code: {"reference": state.change_reference, "candidate": state.candidate}
+                  for code, state in detector.slots.items()}
+        detector.observe(frame, "p02")
+        diagnostics.observe(frame, detector, before,
+                            operation={"assigned_slot": "P-02", "phase": "door_open"})
+    correction = next(event for event in events
+                      if event["event"] == "hx711_weight_decision"
+                      and event.get("slot") == "P-02"
+                      and event.get("violation_clearing_reason"))
+    assert correction["empty_reference_g"] == -0.225
+    assert correction["occupied_reference_g"] == 89.087
+    assert correction["occupancy_transition_reason"] == "removal_after_violation_clear"
+    assert correction["violation_clearing_reason"] == "confirmed_reverse_movement"

@@ -23,6 +23,7 @@ def slot_behind_door(code: str, door: str) -> bool:
 
 @dataclass
 class SlotChange:
+    # The authorized session's starting reference stays fixed until detach.
     baseline: float
     expected: bool | None
     present: bool | None
@@ -31,10 +32,17 @@ class SlotChange:
     delta: float = 0.0
     # Stable resting reference for directional changes, never a peak load.
     change_reference: float = 0.0
-    # Relative empty level, when actually known during this session. A load
-    # that still exceeds it by the movement threshold has not been removed
-    # merely because additional hand pressure was released.
+    # Trusted empty level from a verified-empty workflow start. A load that
+    # remains above it is not removed merely because hand pressure was released.
     empty_reference: float | None = None
+    occupied_reference: float | None = None
+    transition_reason: str | None = None
+    violation_clear_reason: str | None = None
+    empty_stable_samples: int = 0
+    return_settling: bool = False
+    return_stable_samples: int = 0
+    ambiguous_movement: bool = False
+    occupied_restore_samples: int = 0
     last_reading: float = 0.0
     last_direction: str | None = None
     unexpected_direction: str | None = None
@@ -89,7 +97,8 @@ class HX711PresenceSession:
             self.slots[code] = SlotChange(
                 float(reading), present, present, change_reference=float(reading),
                 last_reading=float(reading),
-                empty_reference=float(reading) if present is False else None)
+                empty_reference=float(reading) if present is False else None,
+                occupied_reference=float(reading) if present is True else None)
         if not self.slots:
             raise ValueError("hx711_no_usable_sensors")
 
@@ -126,6 +135,22 @@ class HX711PresenceSession:
         default = self.threshold_g if code.startswith("P-") else self.medium_threshold_g
         return self.slot_thresholds_g.get(code, default)
 
+    def retrieval_removal_verified(self, code: str) -> bool:
+        """Verify removal relative to this session's immutable occupied level."""
+        state = self.slots.get(code)
+        if (state is None or state.expected is not True or state.present is not False
+                or state.return_settling or state.ambiguous_movement
+                or state.unexpected_direction is not None
+                or state.occupied_reference is None
+                or state.baseline - state.last_reading < self._change_threshold(code)
+                or state.occupied_reference - state.last_reading
+                < self._change_threshold(code)):
+            return False
+        # A verified empty level from an earlier transaction is useful extra
+        # evidence, but boot-tared occupied slots have no such reference.
+        return (state.empty_reference is None
+                or abs(state.last_reading - state.empty_reference) <= self.restore_g)
+
     def attach(self, expected: dict[str, bool], telemetry: dict, *,
                workflow_door: str | None = None) -> None:
         """Attach workflow occupancy to the same detector used by diagnostics."""
@@ -156,6 +181,8 @@ class HX711PresenceSession:
                 # rebase it onto one noisy unlock-time sample: when that
                 # sample falls back, an empty slot looks like a removal.
                 if (state.candidate is not None
+                        or (state.expected is None
+                            and state.settled_samples < self.stable_samples)
                         or abs(value - state.change_reference) >= self._change_threshold(code)):
                     raise ValueError("hx711_baseline_unstable")
                 references[code] = state.change_reference
@@ -174,11 +201,20 @@ class HX711PresenceSession:
             # Boot-tared zero alone never creates an empty reference.
             state.empty_reference = (references[code] if not expected[code]
                                      else state.empty_reference)
+            state.occupied_reference = (references[code] if expected[code]
+                                        else state.occupied_reference)
             state.last_reading = float(self._reading(rows[code]))
             state.candidate = None
             state.samples = 0
             state.last_direction = None
             state.unexpected_direction = None
+            state.transition_reason = None
+            state.violation_clear_reason = None
+            state.empty_stable_samples = 0
+            state.return_settling = False
+            state.return_stable_samples = 0
+            state.ambiguous_movement = False
+            state.occupied_restore_samples = 0
             state.settled_samples = 0
         self._expected_unavailable = {code: expected[code]
                                       for code in self.unavailable_slots}
@@ -234,8 +270,12 @@ class HX711PresenceSession:
                 unstable = True
                 state.candidate = None
                 state.samples = 0
+                state.empty_stable_samples = 0
                 continue
             current = float(grams)
+            previous_reading = state.last_reading
+            state.transition_reason = None
+            state.violation_clear_reason = None
             if (abs(current - state.last_reading) > 0.5
                     and (self.workflow_door is None
                          or slot_behind_door(code, self.workflow_door))):
@@ -244,8 +284,15 @@ class HX711PresenceSession:
             if self._ignore_frames:
                 state.candidate = None
                 state.samples = 0
+                state.empty_stable_samples = 0
                 state.last_reading = current
                 continue
+            if (state.empty_reference is not None
+                    and abs(current - state.empty_reference) <= self.restore_g):
+                state.empty_stable_samples = min(
+                    self.stable_samples, state.empty_stable_samples + 1)
+            else:
+                state.empty_stable_samples = 0
             if (self.workflow_door is not None
                     and not slot_behind_door(code, self.workflow_door)):
                 # Keep raw readings and a current resting anchor for debug and
@@ -278,12 +325,40 @@ class HX711PresenceSession:
             # this same rule without claiming absolute occupancy.
             known_loaded = (state.present is True or
                             (state.expected is None and state.last_direction == "increased"))
+            near_empty = (state.empty_reference is not None
+                          and abs(current - state.empty_reference) <= self.restore_g)
+            pressure_reference = (state.empty_reference if state.empty_reference is not None
+                                  else state.baseline if state.expected is None else None)
+            near_occupied = (state.occupied_reference is not None
+                             and abs(current - state.occupied_reference) <= self.restore_g)
+            below_occupied = (state.occupied_reference is not None
+                              and state.occupied_reference - current >= threshold)
+            if state.expected is True and state.present is False and near_occupied:
+                state.occupied_restore_samples = min(
+                    self.stable_samples, state.occupied_restore_samples + 1)
+                if state.occupied_restore_samples >= self.stable_samples:
+                    state.present = True
+                    state.return_settling = False
+                    state.ambiguous_movement = False
+                    state.transition_reason = "occupied_reference_restored"
+                    state.unexpected_direction = None
+                    state.candidate = None
+                    state.samples = 0
+                    state.change_reference = current
+                    state.last_direction = "increased"
+                    state.last_reading = current
+                    continue
+            else:
+                state.occupied_restore_samples = 0
             pressure_release = (
                 direction == "decreased" and known_loaded
                 and state.unexpected_direction is None
-                and state.empty_reference is not None
-                and current - state.empty_reference >= reverse_threshold)
-            same_direction = direction is not None and direction == active_direction
+                and ((pressure_reference is not None
+                      and current - pressure_reference > self.restore_g)
+                     or near_occupied))
+            same_direction = (direction is not None and
+                              (direction == active_direction
+                               or (state.return_settling and direction == "increased")))
             if pressure_release or same_direction:
                 state.candidate = None
                 state.samples = 0
@@ -293,8 +368,6 @@ class HX711PresenceSession:
                     state.settled_samples += 1
                     if state.settled_samples >= self.stable_samples:
                         state.change_reference = current
-                        if state.present is False and state.unexpected_direction is None:
-                            state.empty_reference = current
                         state.settled_samples = 0
                 else:
                     # This is the first sample of a new resting plateau.
@@ -320,31 +393,73 @@ class HX711PresenceSession:
                         if state.unexpected_direction is not None:
                             if direction != state.unexpected_direction:
                                 state.unexpected_direction = None
+                                state.violation_clear_reason = "confirmed_reverse_movement"
                                 # A return can also be a real placement after
                                 # an erroneous downward load on an empty slot.
                                 if (not state.present and direction == "increased"
                                         and state.empty_reference is not None
                                         and current - state.empty_reference >= threshold):
                                     state.present = True
+                                    state.occupied_reference = current
+                                    state.transition_reason = "placement_after_violation_clear"
+                                elif state.present and direction == "decreased":
+                                    # The reverse edge can be both a correction
+                                    # and the assigned item's actual removal.
+                                    # Compare with the occupied resting level;
+                                    # a known empty level adds another guard.
+                                    if below_occupied and (near_empty or state.empty_reference is None):
+                                        state.present = False
+                                        state.transition_reason = (
+                                            "removal_after_violation_clear" if near_empty
+                                            else "removal_after_violation_clear_relative")
+                                    else:
+                                        state.transition_reason = "pressure_release_rejected"
                         elif state.present == state.expected:
                             if (direction == "increased") == (not state.expected):
-                                state.present = not state.expected
+                                if (state.expected is True and
+                                        (not below_occupied or
+                                         (state.empty_reference is not None
+                                          and not near_empty))):
+                                    state.transition_reason = "pressure_release_rejected"
+                                else:
+                                    state.present = not state.expected
+                                    state.transition_reason = (
+                                        "placement_confirmed" if state.present
+                                        else "removal_confirmed" if near_empty
+                                        else "removal_confirmed_relative")
+                                    if state.present:
+                                        state.occupied_reference = current
+                                    elif state.return_settling:
+                                        state.ambiguous_movement = True
+                                        state.return_settling = False
                             else:
                                 state.unexpected_direction = direction
+                                state.violation_clear_reason = None
                         elif (direction == "increased") == state.expected:
                             state.present = state.expected
-                        if state.present is False and state.unexpected_direction is None:
-                            state.empty_reference = current
-                    elif direction == "decreased":
-                        state.empty_reference = current
-                    elif state.empty_reference is None:
-                        state.empty_reference = reference
+                            state.transition_reason = (
+                                "item_returned" if state.present else "item_removed_again")
+                            if state.present:
+                                state.return_settling = True
+                                state.return_stable_samples = 0
+                                state.ambiguous_movement = False
                     state.change_reference = current
                     state.candidate = None
                     state.samples = 0
                 else:
                     unstable = True
             state.last_reading = current
+            if state.return_settling and state.present is True:
+                if abs(current - previous_reading) <= 0.15:
+                    state.return_stable_samples += 1
+                    if (state.return_stable_samples >= max(4, self.stable_samples * 2)
+                            and current <= state.baseline + self.restore_g):
+                        state.occupied_reference = current
+                        state.return_settling = False
+                        state.return_stable_samples = 0
+                        state.transition_reason = "occupied_return_settled"
+                else:
+                    state.return_stable_samples = 0
         if self._ignore_frames:
             self._ignore_frames -= 1
         elif self._post_close_stable_frames is not None:
@@ -358,10 +473,9 @@ class HX711PresenceSession:
                 and (unrestricted or difference < 1.0)):
             state.settled_samples += 1
             if state.settled_samples >= 2:
-                state.baseline = current
+                if state.expected is None:
+                    state.baseline = current
                 state.change_reference = current
-                if state.present is False and state.unexpected_direction is None:
-                    state.empty_reference = current
         else:
             state.settled_samples = 0
 
@@ -384,7 +498,8 @@ class HX711PresenceSession:
                 self.slots[code] = SlotChange(
                     reading, expected, expected, change_reference=reading,
                     last_reading=reading,
-                    empty_reference=reading if expected is False else None)
+                    empty_reference=reading if expected is False else None,
+                    occupied_reference=reading if expected is True else None)
                 recovered.append(code)
         self.unavailable_slots.difference_update(recovered)
         return recovered

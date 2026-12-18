@@ -421,6 +421,7 @@ def test_local_deposit_success_is_provisional_and_reversal_warns_until_corrected
 def test_local_retrieval_reversal_and_multiple_wrong_slots_clear_independently(
         tmp_path):
     service, _settings = make_service(tmp_path, str(uuid4()))
+    service.settings["sensor_simulation_enabled"] = True
     payload = command(service.settings["device_id"], "pocket")
     payload["expected_slots"][0]["present"] = True
     payload["expected_slots"][8]["present"] = True

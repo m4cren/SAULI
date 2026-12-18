@@ -51,8 +51,12 @@ class WeightDiagnostics:
             previous = before.get(code)
             delta = (float(reading) - state.baseline if state and self.number(reading) is not None else None)
             reference_delta = (float(reading) - state.change_reference if state and self.number(reading) is not None else None)
-            accepted = bool(state and previous and previous["candidate"] and state.last_direction and
-                            abs(state.change_reference - previous["reference"]) >= detector._change_threshold(code))
+            accepted = bool(state and previous and previous["candidate"] and
+                            (state.violation_clear_reason is not None
+                             or state.transition_reason not in (None, "pressure_release_rejected")
+                             or (state.last_direction and
+                                 abs(state.change_reference - previous["reference"])
+                                 >= detector._change_threshold(code))))
             if condition != "ready":
                 reason = "sensor_unavailable"
             elif (detector.workflow_door is not None
@@ -79,6 +83,15 @@ class WeightDiagnostics:
                         required_samples=detector.stable_samples, settling=detector.settling,
                         expected_occupied=state.expected if state else None,
                         detected_occupied=state.present if state and condition == "ready" else None,
+                        empty_reference_g=self.number(state.empty_reference) if state else None,
+                        occupied_reference_g=self.number(state.occupied_reference) if state else None,
+                        empty_stable_samples=state.empty_stable_samples if state else 0,
+                        retrieval_removal_verified=(detector.retrieval_removal_verified(code)
+                                                     if state else False),
+                        return_settling=state.return_settling if state else False,
+                        ambiguous_movement=state.ambiguous_movement if state else False,
+                        occupancy_transition_reason=state.transition_reason if state else None,
+                        violation_clearing_reason=state.violation_clear_reason if state else None,
                         last_direction=state.last_direction if state else None,
                         unexpected_direction=state.unexpected_direction if state else None,
                         sensor_condition=condition, fault=row.get("fault"),
@@ -111,7 +124,8 @@ class WeightDiagnostics:
             self.post_until = max(self.post_until, now + 30)
         for item, unexpected in confirmed:
             self.emit("hx711_weight_decision", timestamp=stamp,
-                      classification="unexpected" if unexpected else "expected_workflow_change", **item)
+                      classification="unexpected" if unexpected else "expected_workflow_change",
+                      **item)
         if self.mode == "trace" or (now < self.post_until and not triggered):
             self.emit("hx711_capture_sample", timestamp=stamp,
                       period="trace" if self.mode == "trace" else "after", slots=frame)
