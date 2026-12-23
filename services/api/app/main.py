@@ -11,6 +11,7 @@ from fastapi.responses import JSONResponse
 from app.config import Settings
 from app.core.errors import ServiceError
 from app.integrations.ollama import OllamaGateway
+from app.integrations.runpod import RunPodGateway
 from app.integrations.direct_hardware import DirectHardwareGateway
 from app.repositories.supabase_found_items import SupabaseFoundItemRepository
 from app.repositories.supabase_kiosks import SupabaseKioskRepository
@@ -26,12 +27,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         async with httpx.AsyncClient(timeout=5.0, follow_redirects=False) as auth_http:
-            gateway = OllamaGateway(config.ollama_base_url, config.ollama_timeout_seconds)
+            gateway = (RunPodGateway(config.runpod_endpoint_id, config.runpod_api_key,
+                       config.runpod_timeout_seconds, config.runpod_poll_seconds)
+                       if config.ai_provider == "runpod" else
+                       OllamaGateway(config.ollama_base_url, config.ollama_timeout_seconds))
             app.state.auth_http = auth_http
             app.state.ollama = gateway
             sender = EmailJSClient(config)
             live_repo = isinstance(app.state.items, SupabaseFoundItemRepository) and app.state.items.client is not None
-            worker = asyncio.create_task(run_worker(app.state.items, gateway, config, sender)) if live_repo else None
+            worker = asyncio.create_task(run_worker(app.state.items, gateway, config, sender)) if (
+                live_repo and (config.matching_worker_enabled or config.email_worker_enabled)) else None
             try:
                 yield
             finally:
@@ -45,7 +50,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 await gateway.close()
                 await app.state.hardware.close()
 
-    app = FastAPI(title="SAULI API", lifespan=lifespan)
+    app = FastAPI(title="SAULI API", lifespan=lifespan,
+                  docs_url=None if config.environment == "production" else "/docs",
+                  redoc_url=None if config.environment == "production" else "/redoc",
+                  openapi_url=None if config.environment == "production" else "/openapi.json")
     app.state.settings = config
     app.state.items = SupabaseFoundItemRepository(config)
     app.state.hardware = DirectHardwareGateway(config)

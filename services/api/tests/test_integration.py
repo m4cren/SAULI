@@ -16,6 +16,8 @@ from app.core.errors import ServiceError
 from app.integrations.ollama import OllamaGateway, first_json_object, response_payload
 from app.main import create_app as create_application
 from app.auth.kiosk import get_kiosk_session
+from app.auth.dependencies import get_claimant_user
+from app.schemas.auth import UserResponse
 from app.repositories.supabase_found_items import SupabaseFoundItemRepository
 from app.schemas.found_items import FoundItemAnalysis
 from app.schemas.view_consistency import ViewConsistency
@@ -808,6 +810,7 @@ def test_search_api_accepts_browser_iso_last_seen_time():
                 last_seen_at=None, searchable_summary="Gold Seiko watch", uncertainty=[])
 
     app = create_app(Settings())
+    app.dependency_overrides[get_claimant_user] = lambda: UserResponse(id=str(uuid4()), auth_provider="google")
     repo = FakeRepo()
     app.state.items = repo
     with TestClient(app) as client:

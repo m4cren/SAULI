@@ -53,6 +53,19 @@ class Settings(BaseSettings):
     ollama_host: str = "http://127.0.0.1:11434"
     ollama_model: str = "qwen3.5:9b-q8_0"
     ollama_timeout_seconds: float = Field(default=180, gt=0)
+    ai_provider: Literal["ollama", "runpod"] = "ollama"
+    runpod_endpoint_id: str | None = None
+    runpod_api_key: str | None = Field(default=None, repr=False)
+    runpod_timeout_seconds: float = Field(default=240, ge=30, le=1800)
+    runpod_poll_seconds: float = Field(default=2, ge=0.5, le=30)
+    ai_request_timeout_seconds: float = Field(default=245, ge=30, le=1800)
+    matching_worker_enabled: bool = False
+    email_worker_enabled: bool = False
+    worker_idle_poll_seconds: float = Field(default=30, ge=5, le=300)
+    matching_job_max_attempts: int = Field(default=3, ge=1, le=10)
+    search_hourly_limit: int = Field(default=10, ge=1, le=1000)
+    search_concurrency_limit: int = Field(default=2, ge=1, le=100)
+    simulation_enabled: bool = False
     frontend_origin: str = "https://sauli-system.vercel.app"
     max_image_bytes: int = Field(default=10_485_760, ge=1)
     max_image_pixels: int = Field(default=20_000_000, ge=1)
@@ -80,6 +93,12 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def require_production_retrieval_pepper(self) -> "Settings":
+        if self.ai_provider == "runpod" and (not self.runpod_endpoint_id or not self.runpod_api_key):
+            raise ValueError("RUNPOD_ENDPOINT_ID and RUNPOD_API_KEY are required for RunPod")
+        if self.runpod_endpoint_id and not self.runpod_endpoint_id.isalnum():
+            raise ValueError("RUNPOD_ENDPOINT_ID must be alphanumeric")
+        if self.environment.lower() in {"production", "staging"} and self.simulation_enabled:
+            raise ValueError("Simulation cannot be enabled in production or staging")
         if self.environment.lower() in {"production", "staging"} and (
             not self.retrieval_token_pepper
             or len(self.retrieval_token_pepper) < 32

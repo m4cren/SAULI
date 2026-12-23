@@ -153,6 +153,8 @@ async def replace_session(
 async def simulation(
     request: Request, session_id: UUID, action_token: str | None, event: str, kiosk: dict
 ):
+    if not request.app.state.settings.simulation_enabled:
+        raise ServiceError("SIMULATION_DISABLED", "Retrieval simulation is disabled.", 403)
     return await simulate(
         request.app.state.items,
         request.app.state.settings,

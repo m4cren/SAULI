@@ -221,7 +221,7 @@ def test_placement_returns_assigned_slot_and_is_idempotent_at_api_boundary():
             return {"item": {**row, "placement_status": "placed"}, "slot": {**slot, "status": "occupied"}}
 
     repo = PlacementRepo()
-    app = create_app(Settings())
+    app = create_app(Settings(simulation_enabled=True))
     app.state.items = repo
     with TestClient(app) as client:
         first = client.post(f"/api/found-items/{item_id}/simulate-placement", json={"slot_code": "P-03"})

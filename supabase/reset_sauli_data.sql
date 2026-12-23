@@ -39,7 +39,8 @@ lock table public.found_items, public.storage_slots, public.storage_slot_events,
   public.sauli_hardware_review_resolutions,
   public.match_candidates, public.retrieval_sessions, public.retrieval_events,
   public.retrieval_logs, public.matching_jobs, public.email_notifications,
-  public.missing_reports, public.search_requests, public.sauli_email_dispatch_clock
+  public.missing_reports, public.search_requests, public.sauli_email_dispatch_clock,
+  public.sauli_search_reservations
   in access exclusive mode;
 
 -- Keep kiosk identity and active login material stable throughout the reset.
@@ -136,6 +137,7 @@ do $$ begin
     delete from public.match_candidates;
     delete from public.missing_reports;
     delete from public.search_requests;
+    delete from public.sauli_search_reservations;
     delete from public.sauli_email_dispatch_clock;
     insert into public.sauli_email_dispatch_clock(id,next_allowed_at) values(1,now());
   end if;

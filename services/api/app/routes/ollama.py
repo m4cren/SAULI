@@ -10,6 +10,8 @@ router = APIRouter(prefix="/api/v1")
 
 @router.get("/ollama/status", response_model=OllamaStatusResponse, dependencies=[Depends(get_current_user)])
 async def ollama_status(request: Request) -> OllamaStatusResponse:
+    if request.app.state.settings.ai_provider != "ollama":
+        raise HTTPException(status.HTTP_409_CONFLICT, "Local Ollama is not the selected AI provider")
     try:
         models = await request.app.state.ollama.list_model_names()
     except (httpx.TimeoutException, TimeoutError) as exc:

@@ -26,13 +26,15 @@ def request_from_search(row: dict) -> SearchRequest:
 
 
 async def evaluate_report(repo, gateway, settings, report: dict,
-                          job_id: UUID, only_item_id: str | None = None) -> dict:
+                          job_id: UUID, only_item_id: str | None = None,
+                          only_item: dict | None = None) -> dict:
     search = await repo.search_request(UUID(str(report["search_request_id"])))
     if not search:
         raise ServiceError("SEARCH_NOT_FOUND", "The original missing-item search is unavailable.", 404)
     request = request_from_search(search)
     query = QueryAnalysis.model_validate(search["query_analysis"])
-    rows = await repo.eligible_items(request.last_seen_at.isoformat() if request.last_seen_at else None, 50)
+    rows = ([only_item] if only_item is not None else
+            await repo.eligible_items(request.last_seen_at.isoformat() if request.last_seen_at else None, 50))
     rows = [row for row in rows if eligible(row, request.last_seen_at)
             and (only_item_id is None or str(row["id"]) == only_item_id)
             and (not request.category or request.category.casefold() == str(row.get("category") or "").casefold())]
@@ -68,11 +70,15 @@ async def process_matching_job(repo, gateway, settings, job: dict) -> None:
         # Check the exact item after placement committed; a reserved item is
         # absent from this occupied-only query and cannot trigger an email.
         item_id = str(job["found_item_id"])
-        occupied = await repo.eligible_items(None, 100)
-        if not any(str(row["id"]) == item_id and eligible(row, None) for row in occupied):
+        if hasattr(repo, "eligible_item"):
+            item = await repo.eligible_item(UUID(item_id))
+        else:
+            occupied = await repo.eligible_items(None, 100)
+            item = next((row for row in occupied if str(row["id"]) == item_id), None)
+        if not item or not eligible(item, None):
             return
         for report in await repo.active_missing_reports():
-            await evaluate_report(repo, gateway, settings, report, UUID(job["id"]), item_id)
+            await evaluate_report(repo, gateway, settings, report, UUID(job["id"]), item_id, item)
 
 
 async def report_detail(repo, report: dict, min_score: float) -> dict:

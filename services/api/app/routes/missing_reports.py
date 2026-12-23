@@ -46,6 +46,12 @@ async def retry_unconfigured_email(request: Request,
     return {"queued": count}
 
 
+@router.post("/admin/retry-matching-job/{job_id}")
+async def retry_matching_job(request: Request, job_id: UUID,
+                             _admin: Annotated[UserResponse, Depends(get_admin_user)]):
+    return {"queued": await request.app.state.items.retry_matching_job(job_id)}
+
+
 @router.post("/admin/retry-provider-denied-email/{report_id}")
 async def retry_provider_denied_email(request: Request, report_id: UUID,
                                       _admin: Annotated[UserResponse, Depends(get_admin_user)]):

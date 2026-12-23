@@ -1,4 +1,5 @@
-export const MAX_CAPTURE_BYTES = 10_485_760;
+// Two images plus multipart fields must fit Vercel's default 4.5 MB body cap.
+export const MAX_CAPTURE_BYTES = 2_000_000;
 const MAX_CAPTURE_PIXELS = 20_000_000;
 
 export function stopCameraStream(stream: MediaStream | null): void {
@@ -25,8 +26,12 @@ export async function captureVideoFrame(video: HTMLVideoElement, canvas: HTMLCan
   const context = canvas.getContext("2d");
   if (!context) throw new Error("The camera frame could not be captured. Try again.");
   context.drawImage(video, 0, 0, width, height);
-  const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.88));
+  let blob: Blob | null = null;
+  for (const quality of [0.88, 0.82, 0.74]) {
+    blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/jpeg", quality));
+    if (!blob || blob.size <= MAX_CAPTURE_BYTES) break;
+  }
   if (!blob?.size) throw new Error("The camera frame could not be saved. Try again.");
-  if (blob.size > MAX_CAPTURE_BYTES) throw new Error("The captured image exceeds 10 MiB. Try a lower camera resolution.");
+  if (blob.size > MAX_CAPTURE_BYTES) throw new Error("The captured image exceeds the upload limit. Try a lower camera resolution.");
   return new File([blob], `${side}-image.jpg`, { type: "image/jpeg" });
 }

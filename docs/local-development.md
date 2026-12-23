@@ -55,7 +55,7 @@ cd frontend
 npm.cmd run dev
 ```
 
-Open `http://localhost:3000/` to view the public homepage, then use the sign-in dialog to reach `/auth/login`. `http://localhost:8000/health` should return `{"status":"ok"}` even if Ollama is offline. API documentation is at `http://localhost:8000/docs`.
+Open `http://localhost:3000/` to view the public homepage, then use the sign-in dialog to reach `/auth/login`. `http://localhost:8000/livez` returns process liveness; `/readyz` checks database and Storage without waking Ollama. API documentation is at `http://localhost:8000/docs` in development.
 
 ## Configure Google OAuth
 
@@ -81,7 +81,7 @@ curl.exe -H "Authorization: Bearer $env:SAULI_ACCESS_TOKEN" http://localhost:800
 Remove-Item Env:SAULI_ACCESS_TOKEN
 ```
 
-The frontend's typed `getMe()` and `getOllamaStatus()` helpers in `frontend/libs/api/client.ts` add this access token automatically for browser calls. The API verifies each bearer token with Supabase Auth over HTTPS before returning protected data. `/health` needs no token. The Ollama status route returns `503` if Ollama cannot be reached and `504` on timeout.
+The frontend's typed `getMe()` and `getOllamaStatus()` helpers in `frontend/libs/api/client.ts` add this access token automatically for browser calls. The API verifies each bearer token with Supabase Auth over HTTPS before returning protected data. `/health` requires admin authorization; `/livez` and `/readyz` are public. The Ollama status route returns `503` if Ollama cannot be reached and `504` on timeout.
 
 ## Troubleshooting
 

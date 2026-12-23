@@ -394,7 +394,7 @@ def test_api_requires_claimant_for_status_and_admin_for_logs():
     repo = RetrievalRepo()
     claimant_id, other_id, admin_id = uuid4(), uuid4(), uuid4()
     app = create_app(
-        Settings(retrieval_token_pepper="a" * 48, sauli_admin_user_id=str(admin_id))
+        Settings(retrieval_token_pepper="a" * 48, sauli_admin_user_id=str(admin_id), simulation_enabled=True)
     )
     app.state.items = repo
     app.dependency_overrides[get_current_user] = lambda: UserResponse(
@@ -429,7 +429,7 @@ def test_pc_retrieval_api_path_releases_slot_and_rejects_rescan():
     repo = RetrievalRepo()
     claimant_id, other_id, admin_id = uuid4(), uuid4(), uuid4()
     app = create_app(
-        Settings(retrieval_token_pepper="a" * 48, sauli_admin_user_id=str(admin_id))
+        Settings(retrieval_token_pepper="a" * 48, sauli_admin_user_id=str(admin_id), simulation_enabled=True)
     )
     app.state.items = repo
     class Kiosks:

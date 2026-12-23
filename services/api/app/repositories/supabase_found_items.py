@@ -257,6 +257,27 @@ class SupabaseFoundItemRepository:
             log.exception("Eligible item query failed")
             raise ServiceError("SUPABASE_UNAVAILABLE", "Item search is unavailable. Please try again.", 503) from exc
 
+    async def eligible_item(self, item_id: UUID) -> dict | None:
+        """Read one placed item for item-triggered matching without a fleet scan."""
+        try:
+            client = self.require()
+            def fetch():
+                slots = (client.table("storage_slots").select("current_found_item_id")
+                         .eq("current_found_item_id", str(item_id)).eq("status", "occupied")
+                         .limit(1).execute().data or [])
+                if not slots:
+                    return None
+                rows = (client.table("found_items").select(SEARCH_ITEM_COLUMNS)
+                        .eq("id", str(item_id)).eq("status", "available")
+                        .eq("placement_status", "placed").limit(1).execute().data or [])
+                return {**rows[0], "slot_status": "occupied"} if rows else None
+            return await self._read_with_retry(fetch, "eligible item lookup")
+        except ServiceError:
+            raise
+        except Exception as exc:
+            log.exception("Eligible item lookup failed")
+            raise ServiceError("SUPABASE_UNAVAILABLE", "Item search is unavailable. Please try again.", 503) from exc
+
     async def find_search_by_key(self, key: UUID) -> dict | None:
         try:
             client = self.require()
@@ -269,6 +290,29 @@ class SupabaseFoundItemRepository:
         except Exception as exc:
             log.exception("Search idempotency lookup failed")
             raise ServiceError("SUPABASE_UNAVAILABLE", "Item search is unavailable. Please try again.", 503) from exc
+
+    async def reserve_search(self, key: UUID, user_id: UUID, payload_hash: str,
+                             hourly_limit: int, concurrency_limit: int) -> str:
+        try:
+            client = self.require()
+            response = await run_in_threadpool(lambda: client.rpc("sauli_reserve_search", {
+                "p_key": str(key), "p_user": str(user_id), "p_hash": payload_hash,
+                "p_hourly_limit": hourly_limit, "p_concurrency": concurrency_limit}).execute())
+            if response.data not in {"reserved", "processing", "completed", "uncertain", "conflict", "rate_limited", "busy"}:
+                raise ValueError("Unexpected reservation status")
+            return response.data
+        except Exception as exc:
+            log.exception("Search reservation failed")
+            raise ServiceError("SEARCH_BUDGET_UNAVAILABLE", "Search is temporarily unavailable. Please try again.", 503) from exc
+
+    async def finish_search_reservation(self, key: UUID, user_id: UUID, status: str) -> None:
+        try:
+            client = self.require()
+            await run_in_threadpool(lambda: client.rpc("sauli_finish_search_reservation", {
+                "p_key": str(key), "p_user": str(user_id), "p_status": status}).execute())
+        except Exception as exc:
+            log.exception("Search reservation completion failed")
+            raise ServiceError("SEARCH_BUDGET_UNAVAILABLE", "Search status is temporarily unavailable.", 503) from exc
 
     async def search_candidates(self, search_id: str) -> list[dict]:
         try:
@@ -371,6 +415,18 @@ class SupabaseFoundItemRepository:
     async def finish_matching_job(self, job_id: UUID, status: str, error: str | None = None) -> None:
         await self.report_rpc("sauli_finish_matching_job", {
             "p_id": str(job_id), "p_status": status, "p_error": error})
+
+    async def retry_matching_job(self, job_id: UUID) -> int:
+        try:
+            client = self.require()
+            response = await run_in_threadpool(lambda: client.table("matching_jobs")
+                .update({"status": "retry_pending", "attempt_count": 0,
+                         "next_attempt_at": datetime.now(UTC).isoformat(), "last_error": None})
+                .eq("id", str(job_id)).eq("status", "failed").select("id").execute())
+            return len(response.data or [])
+        except Exception as exc:
+            log.exception("Matching job retry failed")
+            raise ServiceError("REPORT_STORAGE_UNAVAILABLE", "The job could not be requeued.", 503) from exc
 
     async def claim_email_notification(self) -> dict | None:
         return await self.report_rpc("sauli_claim_email_notification")

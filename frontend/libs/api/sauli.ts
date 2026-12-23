@@ -131,6 +131,9 @@ async function authHeaders(): Promise<HeadersInit> {
 }
 
 function imageForm(front: File, back: File, location: string): FormData {
+  if (front.size + back.size > 4_100_000) {
+    throw new SauliApiError("The two photos are too large to upload. Retake them at a lower camera resolution.", "IMAGE_PAIR_TOO_LARGE", undefined, 413);
+  }
   const form = new FormData();
   form.append("front_image", front);
   form.append("back_image", back);
@@ -138,7 +141,7 @@ function imageForm(front: File, back: File, location: string): FormData {
   return form;
 }
 
-export function getBackendHealth() { return api<Record<string, string>>("/health"); }
+export function getBackendHealth() { return api<Record<string, string>>("/readyz"); }
 export function analyzeFoundItem(front: File, back: File, location: string) {
   return kioskApi<AnalysisResponse>("/api/found-items/analyze", { method: "POST", body: imageForm(front, back, location) });
 }

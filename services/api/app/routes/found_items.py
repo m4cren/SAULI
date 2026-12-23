@@ -1,6 +1,7 @@
 """Two-image analysis, correction, explicit save and safe item details."""
 
 import logging
+import asyncio
 
 from uuid import UUID
 
@@ -76,12 +77,22 @@ async def analyze_item(request: Request, kiosk: Kiosk, front_image: UploadFile |
     settings = request.app.state.settings
     front = await read_upload(front_image, "front", settings)
     back = await read_upload(back_image, "back", settings)
-    return await analyze(request.app.state.ollama, settings.ollama_model, front, back, location, normalized_notes)
+    try:
+        return await asyncio.wait_for(analyze(request.app.state.ollama, settings.ollama_model,
+                                              front, back, location, normalized_notes),
+                                      timeout=settings.ai_request_timeout_seconds if settings.ai_provider == "runpod" else None)
+    except TimeoutError as exc:
+        raise ServiceError("AI_REQUEST_TIMEOUT", "Analysis took too long. Please try again later.", 504) from exc
 
 
 @router.post("/reconcile-review", response_model=AnalysisResponse)
 async def reconcile_item(request: Request, payload: ReconcileRequest, kiosk: Kiosk):
-    return await reconcile(request.app.state.ollama, request.app.state.settings.ollama_model, payload)
+    settings = request.app.state.settings
+    try:
+        return await asyncio.wait_for(reconcile(request.app.state.ollama, settings.ollama_model, payload),
+                                      timeout=settings.ai_request_timeout_seconds if settings.ai_provider == "runpod" else None)
+    except TimeoutError as exc:
+        raise ServiceError("AI_REQUEST_TIMEOUT", "Review took too long. Please try again later.", 504) from exc
 
 
 @router.post("/confirm-and-store", response_model=ConfirmedItemResponse)
@@ -124,6 +135,8 @@ async def retry_placement_unlock(request: Request, item_id: UUID, kiosk: Kiosk):
 
 @router.post("/{item_id}/simulate-placement", response_model=ConfirmedItemResponse)
 async def simulate_placement(request: Request, item_id: UUID, payload: SimulatePlacementRequest, kiosk: Kiosk):
+    if not request.app.state.settings.simulation_enabled:
+        raise ServiceError("SIMULATION_DISABLED", "Placement simulation is disabled.", 403)
     from app.services.found_items import confirmed
     result = await request.app.state.items.simulate_placement(item_id, payload.slot_code, UUID(kiosk["unit_id"]))
     return confirmed(result["item"], result["slot"])

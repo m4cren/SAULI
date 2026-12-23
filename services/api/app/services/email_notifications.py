@@ -159,22 +159,25 @@ async def deliver_one(repo, settings, sender: EmailJSClient) -> bool:
 
 async def process_once(repo, gateway, settings, sender: EmailJSClient) -> bool:
     did_work = False
-    job = await repo.claim_matching_job()
+    job = await repo.claim_matching_job() if settings.matching_worker_enabled else None
     if job:
         did_work = True
+        if job["attempt_count"] > settings.matching_job_max_attempts:
+            await repo.finish_matching_job(UUID(job["id"]), "failed", "RETRY_LIMIT_EXHAUSTED")
+            return did_work
         try:
             await process_matching_job(repo, gateway, settings, job)
         except ServiceError as exc:
-            status = "failed" if exc.code == "SEARCH_NOT_FOUND" else "retry_pending"
+            status = "failed" if exc.code == "SEARCH_NOT_FOUND" or job["attempt_count"] >= settings.matching_job_max_attempts else "retry_pending"
             await repo.finish_matching_job(UUID(job["id"]), status, exc.code)
         except Exception:
             log.exception("Missing-item matching job failed")
             await repo.finish_matching_job(
-                UUID(job["id"]), "retry_pending", "MATCH_PROCESSING_FAILED"
+                UUID(job["id"]), "failed" if job["attempt_count"] >= settings.matching_job_max_attempts else "retry_pending", "MATCH_PROCESSING_FAILED"
             )
         else:
             await repo.finish_matching_job(UUID(job["id"]), "completed")
-    return await deliver_one(repo, settings, sender) or did_work
+    return (await deliver_one(repo, settings, sender) if settings.email_worker_enabled and settings.emailjs_enabled else False) or did_work
 
 
 async def run_worker(repo, gateway, settings, sender: EmailJSClient) -> None:
@@ -186,4 +189,4 @@ async def run_worker(repo, gateway, settings, sender: EmailJSClient) -> None:
         except Exception:
             log.exception("Missing-item worker could not reach its durable queue")
             worked = False
-        await asyncio.sleep(1 if worked else 5)
+        await asyncio.sleep(1 if worked else settings.worker_idle_poll_seconds)

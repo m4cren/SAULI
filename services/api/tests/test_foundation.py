@@ -2,6 +2,7 @@ from datetime import datetime, timedelta, timezone
 import asyncio
 
 import httpx
+import pytest
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
@@ -124,10 +125,44 @@ def test_production_cors_does_not_allow_localhost():
 
 def test_health_starts_without_supabase_or_ollama():
     with TestClient(create_app(Settings(supabase_url="", supabase_publishable_key="", supabase_service_role_key=""))) as client:
-        health = client.get("/health").json()
+        assert client.get("/livez").json() == {"status": "ok"}
+        assert client.get("/health").status_code == 401
+        health = client.get("/readyz").json()
         assert health["status"] == "degraded"
-        assert health["api"] == "ready"
         assert health["supabase_database"] == "unavailable"
+
+
+def test_anonymous_search_rejected_before_inference():
+    app = create_app(Settings())
+    with TestClient(app) as client:
+        response = client.post("/api/matches/search", json={"description": "black wallet"},
+                               headers={"X-Idempotency-Key": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"})
+    assert response.status_code == 401
+
+
+@pytest.mark.parametrize("reservation,expected", [
+    ("processing", 409), ("conflict", 409), ("rate_limited", 429), ("busy", 429)])
+def test_search_reservation_blocks_paid_inference(reservation, expected):
+    class Reservations:
+        async def reserve_search(self, *_args):
+            return reservation
+    app = create_app(Settings())
+    app.state.items = Reservations()
+    app.dependency_overrides[get_claimant_user] = lambda: UserResponse(
+        id="aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", auth_provider="google")
+    with TestClient(app) as client:
+        response = client.post("/api/matches/search", json={"description": "black wallet"},
+                               headers={"X-Idempotency-Key": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"})
+    assert response.status_code == expected
+
+
+def test_production_disallows_simulation_and_api_docs():
+    with pytest.raises(ValidationError):
+        Settings(environment="production", retrieval_token_pepper="a" * 32,
+                 simulation_enabled=True)
+    with TestClient(create_app(Settings(environment="production", retrieval_token_pepper="a" * 32))) as client:
+        assert client.get("/docs").status_code == 404
+        assert client.get("/livez").status_code == 200
 
 
 def test_missing_or_invalid_bearer_token():

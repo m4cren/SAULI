@@ -1,4 +1,6 @@
-# SAULI initial backend integration
+# SAULI backend
+
+For the current cloud architecture, environment variables, worker startup, and deployment gates, use [the production optimization report](../docs/production-optimization-report.md). The integration history below describes earlier local and simulated workflows; its web-only placement and retrieval instructions are not production procedures. Use `/livez` and `/readyz` for automated checks. `/health` now requires admin authorization.
 
 The kiosk analyzes two item photos with Ollama. After review and an explicit storage-size choice, FastAPI saves the item and atomically reserves a Supabase position. A web-only placement action marks that position occupied. Claimant search considers only placed items in occupied positions. Claimant confirmation issues a QR; kiosk validation reveals the database position and web simulation records retrieval. The admin container view polls the same slot table. The optional Pi/ESP diagnostics service reports physical input and sensor state separately; it does not yet drive the placement/retrieval database workflow.
 

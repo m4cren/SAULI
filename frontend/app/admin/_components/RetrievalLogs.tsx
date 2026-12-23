@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { getRetrievalLogs } from "@/libs/api/sauli";
 import { isSlotCode, slotCodes as compartmentIds } from "@/libs/storage/slots";
 import { filterRetrievals, formatManilaDate, toCsv } from "../_data/mockAdminData";
@@ -17,9 +17,12 @@ export default function RetrievalLogs() {
   const [selected, setSelected] = useState<RetrievalRecord | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const inFlight = useRef(false);
   const filtered = useMemo(() => filterRetrievals(records, search, date, compartment), [records, search, date, compartment]);
   const historicalCompartmentIds = useMemo(() => [...new Set(records.map((record) => record.compartment).filter((code) => !isSlotCode(code)))].sort(), [records]);
   const refresh = useCallback(async () => {
+    if (inFlight.current || document.hidden) return;
+    inFlight.current = true;
     try {
       const rows = await getRetrievalLogs();
       setRecords(rows.map((row) => ({ id: row.id, timestamp: row.retrieved_at, retriever: row.retriever,
@@ -28,11 +31,11 @@ export default function RetrievalLogs() {
         completionSource: row.completion_source === "web_simulation" ? "Web simulation" : row.completion_source })));
       setError(null);
     } catch (cause) { setError(cause instanceof Error ? cause.message : "Retrieval logs are unavailable."); }
-    finally { setLoading(false); }
+    finally { inFlight.current = false; setLoading(false); }
   }, []);
   useEffect(() => {
     const initial = window.setTimeout(() => { void refresh(); }, 0);
-    const interval = window.setInterval(() => { void refresh(); }, 5000);
+    const interval = window.setInterval(() => { void refresh(); }, 30000);
     const focus = () => { void refresh(); };
     const channel = typeof BroadcastChannel !== "undefined" ? new BroadcastChannel("sauli-storage-slots") : null;
     if (channel) channel.onmessage = () => { void refresh(); };

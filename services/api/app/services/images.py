@@ -1,11 +1,13 @@
 """Bounded still-image validation. Analysis retains original bytes in memory only."""
 
 import warnings
+import asyncio
 from dataclasses import dataclass
 from io import BytesIO
 
 from fastapi import UploadFile
 from PIL import Image, UnidentifiedImageError
+from starlette.concurrency import run_in_threadpool
 
 from app.config import Settings
 from app.core.errors import ServiceError
@@ -15,6 +17,7 @@ FORMATS = {
     "image/png": ("PNG", "png"),
     "image/webp": ("WEBP", "webp"),
 }
+_decode_slots = asyncio.Semaphore(2)
 
 
 @dataclass(frozen=True)
@@ -59,4 +62,5 @@ async def read_upload(upload: UploadFile | None, role: str, settings: Settings) 
     if upload is None:
         raise ServiceError("MISSING_IMAGE", f"The {role} image is required.", 400)
     data = await upload.read(settings.max_image_bytes + 1)
-    return validate_image(data, upload.content_type or "", settings)
+    async with _decode_slots:
+        return await run_in_threadpool(validate_image, data, upload.content_type or "", settings)

@@ -30,7 +30,23 @@ test("camera capture rejects missing frames and files beyond the existing upload
   };
   await assert.rejects(captureVideoFrame({ videoWidth: 0, videoHeight: 0 }, canvas, "front"), /live camera preview/);
   await assert.rejects(captureVideoFrame({ videoWidth: 6000, videoHeight: 4000 }, canvas, "front"), /too large/);
-  await assert.rejects(captureVideoFrame({ videoWidth: 640, videoHeight: 480 }, canvas, "front"), /exceeds 10 MiB/);
+  await assert.rejects(captureVideoFrame({ videoWidth: 640, videoHeight: 480 }, canvas, "front"), /exceeds the upload limit/);
+});
+
+test("camera capture retries quality before rejecting a large frame", async () => {
+  const qualities = [];
+  const canvas = {
+    getContext: () => ({ drawImage() {} }),
+    toBlob: (callback, _mime, quality) => {
+      qualities.push(quality);
+      callback(quality === 0.88
+        ? new Blob([new Uint8Array(MAX_CAPTURE_BYTES + 1)], { type: "image/jpeg" })
+        : new Blob(["small image"], { type: "image/jpeg" }));
+    },
+  };
+  const result = await captureVideoFrame({ videoWidth: 1920, videoHeight: 1080 }, canvas, "front");
+  assert.deepEqual(qualities, [0.88, 0.82]);
+  assert.ok(result.size <= MAX_CAPTURE_BYTES);
 });
 
 test("camera cleanup stops every track and permission errors explain retry", () => {
