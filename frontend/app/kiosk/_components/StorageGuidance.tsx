@@ -16,8 +16,8 @@ export default function StorageGuidance({ kind, slot, section, item }: { kind: "
   const bank = slot.startsWith("P-") ? "pocket" : "medium";
   const side = doorSide(slot);
   const copy: Record<typeof step, { title: string; detail: string; icon: Illustration }> = {
-    preparing: { title: "Preparing compartment…", detail: "Keep the door closed while SAULI checks the sensors. It will unlock automatically.", icon: "wait" },
-    open: { title: `Open the ${side} door`, detail: `Use compartment ${slot}.`, icon: "unlock" },
+    preparing: { title: `Open the ${side} door`, detail: "The door is unlocked.", icon: "wait" },
+    open: { title: `Open the ${side} door`, detail: "The door is unlocked.", icon: "unlock" },
     move: { title: deposit ? "Place your item here" : "Collect your item here", detail: deposit ? "Place the item fully inside the highlighted compartment." : "Lift only your item from the highlighted compartment.", icon: deposit ? "deposit" : "retrieve" },
     close: { title: "Close the door", detail: deposit ? "Your item has been detected." : "Your item has been collected.", icon: "closeDoor" },
     saving: { title: deposit ? "Saving your item…" : "Completing retrieval…", detail: "Please wait a moment. Keep the door closed.", icon: "wait" },
