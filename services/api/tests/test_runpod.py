@@ -1,5 +1,7 @@
 import asyncio
 import base64
+import json
+import logging
 
 import httpx
 import pytest
@@ -19,19 +21,23 @@ def test_runpod_maps_images_schema_and_completed_job():
     def handler(request):
         seen.append(request)
         if request.url.path.endswith("/run"):
-            import json
             body = json.loads(request.content)
             assert body["input"]["model"] == "qwen3.5:9b-q8_0"
-            assert body["input"]["messages"][0]["images"] == [base64.b64encode(b"image").decode()]
+            assert body["input"]["messages"][0]["images"] == [
+                base64.b64encode(b"front").decode(), base64.b64encode(b"back").decode()]
             assert body["input"]["format"] == Answer.model_json_schema()
+            assert body["input"]["think"] is False
+            assert body["input"]["stream"] is False
+            assert body["input"]["options"] == {"temperature": 0, "num_ctx": 12288, "num_predict": 3072}
             return httpx.Response(200, json={"id": "job-1", "status": "COMPLETED",
-                                             "output": {"model": "qwen3.5:9b-q8_0", "message": {"content": '{"name":"wallet"}'}}})
+                                             "output": [{"model": "qwen3.5:9b-q8_0", "done": True,
+                                                         "done_reason": "stop", "message": {"content": '{"name":"wallet"}'}}]})
         raise AssertionError("Unexpected status poll")
 
     async def exercise():
         async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
             gateway = RunPodGateway("endpoint", "secret", client=client)
-            assert await gateway.structured("qwen3.5:9b-q8_0", "Identify", Answer, [b"image"]) == Answer(name="wallet")
+            assert await gateway.structured("qwen3.5:9b-q8_0", "Identify", Answer, [b"front", b"back"]) == Answer(name="wallet")
     asyncio.run(exercise())
     assert len(seen) == 1
 
@@ -105,3 +111,57 @@ def test_runpod_polls_existing_job_without_resubmission():
             assert await gateway.structured("model", "prompt", Answer) == Answer(name="key")
     asyncio.run(exercise())
     assert calls == ["/v2/endpoint/run", "/v2/endpoint/status/job-4"]
+
+
+@pytest.mark.parametrize("output,code", [
+    ([{"model": "model", "done": True, "done_reason": "length", "eval_count": 3072,
+       "message": {"content": '{"name":"partial"}'}}], "AI_OUTPUT_TRUNCATED"),
+    ([{"model": "model", "done": False, "message": {"content": '{"name":"partial"}'}}], "AI_OUTPUT_TRUNCATED"),
+    ([{"model": "model", "done": True, "message": {"content": '{"wrong":"shape"}'}}], "MALFORMED_AI_RESPONSE"),
+    ([{"model": "model", "done": True, "message": {"thinking": "private thought", "content": "{"}}], "MALFORMED_AI_RESPONSE"),
+    ([{"model": "model", "done": True, "message": {"thinking": '{"name":"wallet"}', "content": ""}}], "MALFORMED_AI_RESPONSE"),
+    ([{"model": "model", "done_reason": "secret private image data", "eval_count": "secret private image data",
+       "message": {"content": "{"}}], "MALFORMED_AI_RESPONSE"),
+    ([{"error": "secret private image data"}], "MALFORMED_AI_RESPONSE"),
+    ([], "MALFORMED_AI_RESPONSE"),
+    ([{"model": "model", "message": {"content": '{"name":"wallet"}'}},
+      {"model": "model", "message": {"content": '{"name":"other"}'}}], "MALFORMED_AI_RESPONSE"),
+])
+def test_runpod_rejects_incomplete_or_invalid_output_without_retry_or_leaking_payload(output, code, caplog):
+    calls = []
+
+    def handler(request):
+        calls.append(request.url.path)
+        return httpx.Response(200, json={"id": "job-5", "status": "COMPLETED", "output": output})
+
+    async def exercise():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            gateway = RunPodGateway("endpoint", "secret", client=client)
+            with pytest.raises(ServiceError) as caught:
+                await gateway.structured("model", "prompt", Answer)
+            assert caught.value.code == code
+
+    with caplog.at_level(logging.WARNING, logger="sauli.runpod"):
+        asyncio.run(exercise())
+    assert calls == ["/v2/endpoint/run"]
+    assert "secret" not in caplog.text
+    assert "private image data" not in caplog.text
+    assert "private thought" not in caplog.text
+
+
+def test_runpod_logs_http_failure_without_response_body(caplog):
+    def handler(request):
+        return httpx.Response(502, text="secret private image data")
+
+    async def exercise():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            gateway = RunPodGateway("endpoint", "secret", client=client)
+            with pytest.raises(ServiceError) as caught:
+                await gateway.structured("model", "prompt", Answer)
+            assert caught.value.code == "AI_PROVIDER_UNAVAILABLE"
+
+    with caplog.at_level(logging.WARNING, logger="sauli.runpod"):
+        asyncio.run(exercise())
+    assert "status=502" in caplog.text
+    assert "secret" not in caplog.text
+    assert "private image data" not in caplog.text
